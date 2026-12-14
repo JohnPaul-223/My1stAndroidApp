@@ -2,6 +2,7 @@ package com.example.familylocator.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.familylocator.model.DestinationTemplate
 import com.example.familylocator.model.TripHistoryEntry
 import com.example.familylocator.model.UserProfile
 import kotlinx.serialization.encodeToString
@@ -93,6 +94,26 @@ class UserPreferences(context: Context) {
         }.apply()
     }
 
+    fun loadCustomDestinationTemplates(): List<DestinationTemplate> {
+        val raw = prefs.getString(KEY_CUSTOM_TEMPLATES, null) ?: return emptyList()
+        return try {
+            json.decodeFromString<List<DestinationTemplate>>(raw)
+                .filterNot { it.id in BUILT_IN_TEMPLATE_IDS }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCustomDestinationTemplates(templates: List<DestinationTemplate>) {
+        val customTemplates = templates.filterNot { it.id in BUILT_IN_TEMPLATE_IDS }
+        try {
+            prefs.edit()
+                .putString(KEY_CUSTOM_TEMPLATES, json.encodeToString(customTemplates))
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
     fun getLastMonitorStopTimestamp(): Long = prefs.getLong(KEY_LAST_STOP_TS, 0L)
 
     fun setLastMonitorStopTimestamp(ts: Long) {
@@ -148,5 +169,7 @@ class UserPreferences(context: Context) {
         private const val KEY_SCHOOL_LON = "school_lon"
         private const val KEY_LAST_STOP_TS = "last_stop_ts"
         private const val KEY_TRIP_HISTORY = "trip_history_json"
+        private const val KEY_CUSTOM_TEMPLATES = "custom_destination_templates_json"
+        private val BUILT_IN_TEMPLATE_IDS = setOf("home", "work", "school")
     }
 }

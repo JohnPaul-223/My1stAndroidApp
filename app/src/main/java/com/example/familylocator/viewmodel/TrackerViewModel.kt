@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 val StyleLiberty = "https://tiles.openfreemap.org/styles/liberty"
 val StyleBright = "https://tiles.openfreemap.org/styles/bright"
@@ -136,7 +137,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         val loadedProfile = prefs.loadUserProfile()
         val onboardingDone = prefs.hasCompletedOnboarding()
         val hasPermission = locationManager.hasLocationPermission()
-        val templates = buildTemplatesFromProfile(loadedProfile)
+        val templates = templatesForProfile(loadedProfile)
         val savedHistory = prefs.loadTripHistory()
         val resumeLegacyPair = loadedProfile.isPaired &&
             !loadedProfile.isMonitoringActive &&
@@ -381,25 +382,34 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
     fun completeOnboarding(
         name: String,
-        email: String,
         homeAddress: String,
+        homePoint: GeoPoint?,
         workAddress: String,
-        schoolAddress: String,
+        workPoint: GeoPoint?,
         colorHex: String
     ) {
         val cleanName = name.trim()
-        val cleanEmail = email.trim()
         val cleanHome = homeAddress.trim()
         val cleanWork = workAddress.trim()
-        val cleanSchool = schoolAddress.trim()
+        val currentProfile = _uiState.value.userProfile
+        val authenticatedEmail = _uiState.value.authenticatedEmail
+            ?.trim()
+            .orEmpty()
+            .ifBlank { currentProfile.email }
         val initials = computeInitials(cleanName)
+        val schoolPoint = if (currentProfile.schoolLat != null && currentProfile.schoolLon != null) {
+            GeoPoint(currentProfile.schoolLat, currentProfile.schoolLon)
+        } else null
 
-        val updatedProfile = _uiState.value.userProfile.copy(
+        val updatedProfile = currentProfile.copy(
             name = cleanName,
-            email = cleanEmail,
+            email = authenticatedEmail,
             homeAddress = cleanHome,
             workAddress = cleanWork,
-            schoolAddress = cleanSchool,
+            homeLat = homePoint?.lat,
+            homeLon = homePoint?.lon,
+            workLat = workPoint?.lat,
+            workLon = workPoint?.lon,
             avatarInitials = initials,
             colorHex = colorHex,
             bio = "Live Location Active"
@@ -408,7 +418,6 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         prefs.saveUserProfile(updatedProfile)
         prefs.setOnboardingCompleted(true)
 
-        val updatedTemplates = buildTemplatesFromProfile(updatedProfile)
         val currentLat = _uiState.value.currentLat ?: 14.5995
         val currentLon = _uiState.value.currentLon ?: 120.9842
         val selfMember = buildSelfMember(
@@ -425,30 +434,11 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             hasCompletedOnboarding = true,
             userProfile = updatedProfile,
             members = listOf(selfMember) + otherMembers,
-            templates = updatedTemplates,
+            templates = templatesForProfile(updatedProfile),
             cameraFocusNonce = _uiState.value.cameraFocusNonce + 1
         )
 
-        viewModelScope.launch {
-            val context = getApplication<Application>()
-            val homePoint = AddressHelper.forwardGeocode(context, cleanHome)
-            val workPoint = if (cleanWork.isNotBlank()) AddressHelper.forwardGeocode(context, cleanWork) else null
-            val schoolPoint = if (cleanSchool.isNotBlank()) AddressHelper.forwardGeocode(context, cleanSchool) else null
-
-            val geocodedProfile = _uiState.value.userProfile.copy(
-                homeLat = homePoint?.lat,
-                homeLon = homePoint?.lon,
-                workLat = workPoint?.lat,
-                workLon = workPoint?.lon,
-                schoolLat = schoolPoint?.lat,
-                schoolLon = schoolPoint?.lon
-            )
-            prefs.saveUserProfile(geocodedProfile)
-            _uiState.value = _uiState.value.copy(
-                userProfile = geocodedProfile,
-                templates = buildTemplatesFromProfile(geocodedProfile)
-            )
-        }
+        resolveProfileAddressCoordinates(updatedProfile, homePoint, workPoint, schoolPoint)
 
         if (_uiState.value.isAuthenticated) {
             configureAuthenticatedProfile()
@@ -991,6 +981,21 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             selectedMember = selfMember,
             cameraFocusNonce = _uiState.value.cameraFocusNonce + 1
         )
+    }
+
+    fun refreshApp() {
+        val currentState = _uiState.value
+        val hasPermission = locationManager.hasLocationPermission()
+        _uiState.value = currentState.copy(
+            hasLocationPermission = hasPermission,
+            selectedMember = currentState.members.firstOrNull { it.isSelf },
+            cameraFocusNonce = currentState.cameraFocusNonce + 1
+        )
+        if (!currentState.isAuthenticated || !hasPermission) return
+
+        startLocationTracking()
+        observePairChannel(currentState.userProfile.pairChannelId)
+        publishSelfToRemote(force = true)
     }
 
     fun selectMember(member: Member?) {
@@ -1568,24 +1573,45 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         _uiState.value = _uiState.value.copy(showNewTemplateDialog = false)
     }
 
-    fun createDestinationTemplate(name: String, address: String, icon: String) {
+    fun createDestinationTemplate(
+        name: String,
+        address: String,
+        icon: String,
+        destinationPoint: GeoPoint? = null
+    ) {
         val newTemplate = DestinationTemplate(
-            id = System.currentTimeMillis().toString(),
-            name = name,
-            address = address,
+            id = "custom_${UUID.randomUUID()}",
+            name = name.trim(),
+            address = address.trim(),
             icon = icon,
+            destinationPoint = destinationPoint,
             trackerType = TrackerType.GOING_OUT
         )
+        val updatedTemplates = _uiState.value.templates + newTemplate
+        prefs.saveCustomDestinationTemplates(updatedTemplates)
         _uiState.value = _uiState.value.copy(
-            templates = _uiState.value.templates + newTemplate,
+            templates = updatedTemplates,
             showNewTemplateDialog = false
         )
+
+        if (destinationPoint == null) {
+            viewModelScope.launch {
+                val resolved = AddressHelper.forwardGeocode(getApplication(), newTemplate.address) ?: return@launch
+                val current = _uiState.value
+                val updated = current.templates.map {
+                    if (it.id == newTemplate.id) it.copy(destinationPoint = resolved) else it
+                }
+                prefs.saveCustomDestinationTemplates(updated)
+                _uiState.value = current.copy(templates = updated)
+            }
+        }
     }
 
     fun deleteTemplate(id: String) {
-        _uiState.value = _uiState.value.copy(
-            templates = _uiState.value.templates.filterNot { it.id == id }
-        )
+        if (id in setOf("home", "work", "school")) return
+        val updatedTemplates = _uiState.value.templates.filterNot { it.id == id }
+        prefs.saveCustomDestinationTemplates(updatedTemplates)
+        _uiState.value = _uiState.value.copy(templates = updatedTemplates)
     }
 
     fun showProfileDialog() {
@@ -1611,22 +1637,53 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateProfile(
         name: String,
-        email: String,
         mobile: String,
         homeAddress: String,
+        homePoint: GeoPoint?,
         workAddress: String,
+        workPoint: GeoPoint?,
         schoolAddress: String,
+        schoolPoint: GeoPoint?,
         bio: String,
         initials: String,
         colorHex: String
     ) {
-        val updatedProfile = _uiState.value.userProfile.copy(
+        val currentProfile = _uiState.value.userProfile
+        val cleanHome = homeAddress.trim()
+        val cleanWork = workAddress.trim()
+        val cleanSchool = schoolAddress.trim()
+        val selectedHomePoint = homePoint ?: pointForUnchangedAddress(
+            cleanHome,
+            currentProfile.homeAddress,
+            currentProfile.homeLat,
+            currentProfile.homeLon
+        )
+        val selectedWorkPoint = workPoint ?: pointForUnchangedAddress(
+            cleanWork,
+            currentProfile.workAddress,
+            currentProfile.workLat,
+            currentProfile.workLon
+        )
+        val selectedSchoolPoint = schoolPoint ?: pointForUnchangedAddress(
+            cleanSchool,
+            currentProfile.schoolAddress,
+            currentProfile.schoolLat,
+            currentProfile.schoolLon
+        )
+        val updatedProfile = currentProfile.copy(
             name = name.trim(),
-            email = email.trim(),
+            email = _uiState.value.authenticatedEmail?.trim().takeUnless { it.isNullOrBlank() }
+                ?: currentProfile.email,
             mobile = mobile.trim(),
-            homeAddress = homeAddress.trim(),
-            workAddress = workAddress.trim(),
-            schoolAddress = schoolAddress.trim(),
+            homeAddress = cleanHome,
+            workAddress = cleanWork,
+            schoolAddress = cleanSchool,
+            homeLat = selectedHomePoint?.lat,
+            homeLon = selectedHomePoint?.lon,
+            workLat = selectedWorkPoint?.lat,
+            workLon = selectedWorkPoint?.lon,
+            schoolLat = selectedSchoolPoint?.lat,
+            schoolLon = selectedSchoolPoint?.lon,
             bio = bio.trim().ifBlank { "Live Location Active" },
             avatarInitials = initials.trim().take(2).uppercase().ifBlank { computeInitials(name) },
             colorHex = colorHex
@@ -1635,11 +1692,113 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
         _uiState.value = _uiState.value.copy(
             userProfile = updatedProfile,
-            templates = buildTemplatesFromProfile(updatedProfile),
+            templates = templatesForProfile(updatedProfile),
             showProfileDialog = false
         )
         refreshSelfMemberInList()
         publishSelfToRemote(force = true)
+        resolveProfileAddressCoordinates(
+            updatedProfile,
+            selectedHomePoint,
+            selectedWorkPoint,
+            selectedSchoolPoint
+        )
+    }
+
+    fun updateSavedLocations(
+        homeAddress: String,
+        homePoint: GeoPoint?,
+        workAddress: String,
+        workPoint: GeoPoint?
+    ) {
+        val currentProfile = _uiState.value.userProfile
+        val cleanHome = homeAddress.trim()
+        val cleanWork = workAddress.trim()
+        val selectedHomePoint = homePoint ?: pointForUnchangedAddress(
+            cleanHome,
+            currentProfile.homeAddress,
+            currentProfile.homeLat,
+            currentProfile.homeLon
+        )
+        val selectedWorkPoint = workPoint ?: pointForUnchangedAddress(
+            cleanWork,
+            currentProfile.workAddress,
+            currentProfile.workLat,
+            currentProfile.workLon
+        )
+        val schoolPoint = if (currentProfile.schoolLat != null && currentProfile.schoolLon != null) {
+            GeoPoint(currentProfile.schoolLat, currentProfile.schoolLon)
+        } else null
+        val updatedProfile = currentProfile.copy(
+            homeAddress = cleanHome,
+            homeLat = selectedHomePoint?.lat,
+            homeLon = selectedHomePoint?.lon,
+            workAddress = cleanWork,
+            workLat = selectedWorkPoint?.lat,
+            workLon = selectedWorkPoint?.lon
+        )
+        prefs.saveUserProfile(updatedProfile)
+        _uiState.value = _uiState.value.copy(
+            userProfile = updatedProfile,
+            templates = templatesForProfile(updatedProfile)
+        )
+        refreshSelfMemberInList()
+        publishSelfToRemote(force = true)
+        resolveProfileAddressCoordinates(
+            updatedProfile,
+            selectedHomePoint,
+            selectedWorkPoint,
+            schoolPoint
+        )
+    }
+
+    private fun pointForUnchangedAddress(
+        newAddress: String,
+        oldAddress: String,
+        oldLat: Double?,
+        oldLon: Double?
+    ): GeoPoint? = if (newAddress == oldAddress && oldLat != null && oldLon != null) {
+        GeoPoint(oldLat, oldLon)
+    } else null
+
+    private fun resolveProfileAddressCoordinates(
+        profile: UserProfile,
+        homePoint: GeoPoint?,
+        workPoint: GeoPoint?,
+        schoolPoint: GeoPoint?
+    ) {
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val resolvedHome = if (profile.homeAddress.isBlank()) null
+            else homePoint ?: AddressHelper.forwardGeocode(context, profile.homeAddress)
+            val resolvedWork = if (profile.workAddress.isBlank()) null
+            else workPoint ?: AddressHelper.forwardGeocode(context, profile.workAddress)
+            val resolvedSchool = if (profile.schoolAddress.isBlank()) null
+            else schoolPoint ?: AddressHelper.forwardGeocode(context, profile.schoolAddress)
+
+            val latestProfile = _uiState.value.userProfile
+            if (latestProfile.id != profile.id ||
+                latestProfile.homeAddress != profile.homeAddress ||
+                latestProfile.workAddress != profile.workAddress ||
+                latestProfile.schoolAddress != profile.schoolAddress
+            ) return@launch
+
+            val resolvedProfile = latestProfile.copy(
+                homeLat = resolvedHome?.lat,
+                homeLon = resolvedHome?.lon,
+                workLat = resolvedWork?.lat,
+                workLon = resolvedWork?.lon,
+                schoolLat = resolvedSchool?.lat,
+                schoolLon = resolvedSchool?.lon
+            )
+            prefs.saveUserProfile(resolvedProfile)
+            _uiState.value = _uiState.value.copy(
+                userProfile = resolvedProfile,
+                templates = templatesForProfile(resolvedProfile)
+            )
+            refreshSelfMemberInList()
+            publishSelfToRemote(force = true)
+        }
     }
 
     // --- Trip History Helpers ---
@@ -1828,6 +1987,9 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             repository.updateMyLocation(dto, force = force)
         }
     }
+
+    private fun templatesForProfile(profile: UserProfile): List<DestinationTemplate> =
+        buildTemplatesFromProfile(profile) + prefs.loadCustomDestinationTemplates()
 
     private fun buildTemplatesFromProfile(profile: UserProfile): List<DestinationTemplate> {
         val list = mutableListOf<DestinationTemplate>()

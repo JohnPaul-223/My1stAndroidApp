@@ -67,7 +67,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.familylocator.model.DestinationTemplate
+import com.example.familylocator.model.GeoPoint
 import com.example.familylocator.model.Member
+import com.example.familylocator.model.UserProfile
 import com.example.familylocator.utils.AppUpdateManager
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -77,10 +79,12 @@ import java.util.Locale
 @Composable
 fun SettingsDialog(
     members: List<Member>,
+    profile: UserProfile,
     templates: List<DestinationTemplate>,
     inviteCode: String = "FL-8924",
     hasLocationPermission: Boolean = true,
     onDismiss: () -> Unit,
+    onSaveLocations: (homeAddress: String, homePoint: GeoPoint?, workAddress: String, workPoint: GeoPoint?) -> Unit,
     onAddMemberClick: () -> Unit,
     onRemoveMember: (String) -> Unit,
     onNewTemplateClick: () -> Unit,
@@ -97,6 +101,23 @@ fun SettingsDialog(
     var updateMessage by remember { mutableStateOf<String?>(null) }
     var isErrorMsg by remember { mutableStateOf(false) }
     var isDownloadingLatest by remember { mutableStateOf(false) }
+    var homeAddress by remember(profile.homeAddress) { mutableStateOf(profile.homeAddress) }
+    var workAddress by remember(profile.workAddress) { mutableStateOf(profile.workAddress) }
+    var homePoint by remember(profile.homeLat, profile.homeLon) {
+        mutableStateOf(
+            if (profile.homeLat != null && profile.homeLon != null) {
+                GeoPoint(profile.homeLat, profile.homeLon)
+            } else null
+        )
+    }
+    var workPoint by remember(profile.workLat, profile.workLon) {
+        mutableStateOf(
+            if (profile.workLat != null && profile.workLon != null) {
+                GeoPoint(profile.workLat, profile.workLon)
+            } else null
+        )
+    }
+    var locationsSaved by remember { mutableStateOf(false) }
 
     val apkPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -338,6 +359,95 @@ fun SettingsDialog(
                         }
                     }
 
+                    // Saved Home and Work addresses also drive the quick destination buttons.
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Saved Locations",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "These addresses are used by Going Home and Going Out shortcuts.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LocationAutocompleteField(
+                                    value = homeAddress,
+                                    onValueChange = {
+                                        homeAddress = it
+                                        homePoint = null
+                                        locationsSaved = false
+                                    },
+                                    onLocationSelected = { address, point ->
+                                        homeAddress = address
+                                        homePoint = point
+                                        locationsSaved = false
+                                    },
+                                    label = "Home address",
+                                    placeholder = "Search for your home",
+                                    leadingIcon = Icons.Default.LocationOn
+                                )
+                                LocationAutocompleteField(
+                                    value = workAddress,
+                                    onValueChange = {
+                                        workAddress = it
+                                        workPoint = null
+                                        locationsSaved = false
+                                    },
+                                    onLocationSelected = { address, point ->
+                                        workAddress = address
+                                        workPoint = point
+                                        locationsSaved = false
+                                    },
+                                    label = "Work address (optional)",
+                                    placeholder = "Search for your workplace",
+                                    leadingIcon = Icons.Default.LocationOn
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (locationsSaved) {
+                                        Text(
+                                            text = "Locations saved",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    } else {
+                                        Spacer(Modifier.width(1.dp))
+                                    }
+                                    Button(
+                                        onClick = {
+                                            onSaveLocations(
+                                                homeAddress.trim(),
+                                                homePoint,
+                                                workAddress.trim(),
+                                                workPoint
+                                            )
+                                            locationsSaved = true
+                                        },
+                                        enabled = homeAddress.isNotBlank(),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Save locations")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // SECTION 2: DESTINATION TEMPLATES SETUP
                     item {
                         Card(
@@ -416,16 +526,18 @@ fun SettingsDialog(
                                                 )
                                             }
 
-                                            IconButton(
-                                                onClick = { onDeleteTemplate(template.id) },
-                                                modifier = Modifier.size(24.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Close,
-                                                    contentDescription = "Delete",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
+                                            if (template.id !in setOf("home", "work", "school")) {
+                                                IconButton(
+                                                    onClick = { onDeleteTemplate(template.id) },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Delete destination",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }

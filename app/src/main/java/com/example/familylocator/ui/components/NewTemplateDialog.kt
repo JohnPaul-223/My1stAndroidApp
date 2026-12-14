@@ -37,16 +37,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.familylocator.model.GeoPoint
 
 val iconOptions = listOf("🏠", "💼", "🏫", "🛒")
 
 @Composable
 fun NewTemplateDialog(
     onDismiss: () -> Unit,
-    onSave: (name: String, address: String, icon: String) -> Unit
+    onSave: (name: String, address: String, icon: String, point: GeoPoint?) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
+    var addressPoint by remember { mutableStateOf<GeoPoint?>(null) }
     var selectedIcon by remember { mutableStateOf(iconOptions[0]) }
 
     AlertDialog(
@@ -94,13 +96,19 @@ fun NewTemplateDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(
+                LocationAutocompleteField(
                     value = address,
-                    onValueChange = { address = it },
-                    label = { Text("Address (e.g. 12 Mabini St)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = {
+                        address = it
+                        addressPoint = null
+                    },
+                    onLocationSelected = { formattedAddress, point ->
+                        address = formattedAddress
+                        addressPoint = point
+                    },
+                    label = "Destination address",
+                    placeholder = "Search for a place",
+                    leadingIcon = Icons.Default.Place
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -146,7 +154,7 @@ fun NewTemplateDialog(
             Button(
                 onClick = {
                     if (name.isNotBlank() && address.isNotBlank()) {
-                        onSave(name, address, selectedIcon)
+                        onSave(name, address, selectedIcon, addressPoint)
                     }
                 },
                 enabled = name.isNotBlank() && address.isNotBlank(),

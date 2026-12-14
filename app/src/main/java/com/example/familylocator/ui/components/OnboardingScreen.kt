@@ -20,11 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.familylocator.model.GeoPoint
 
 @Composable
 fun OnboardingScreen(
@@ -55,18 +54,18 @@ fun OnboardingScreen(
     onRequestLocationPermission: () -> Unit,
     onCompleteSetup: (
         name: String,
-        email: String,
         homeAddress: String,
+        homePoint: GeoPoint?,
         workAddress: String,
-        schoolAddress: String,
+        workPoint: GeoPoint?,
         colorHex: String
     ) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
     var homeAddress by remember { mutableStateOf("") }
+    var homePoint by remember { mutableStateOf<GeoPoint?>(null) }
     var workAddress by remember { mutableStateOf("") }
-    var schoolAddress by remember { mutableStateOf("") }
+    var workPoint by remember { mutableStateOf<GeoPoint?>(null) }
     var selectedColorHex by remember { mutableStateOf(avatarColorOptions.first()) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -189,60 +188,38 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            OutlinedTextField(
-                value = email,
-                onValueChange = {
-                    email = it
-                    errorMessage = null
-                },
-                label = { Text("Email Address *") },
-                placeholder = { Text("e.g. maria@email.com") },
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            OutlinedTextField(
+            LocationAutocompleteField(
                 value = homeAddress,
                 onValueChange = {
                     homeAddress = it
+                    homePoint = null
                     errorMessage = null
                 },
-                label = { Text("Home Address *") },
-                placeholder = { Text("e.g. 123 Rizal Ave, Manila") },
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                onLocationSelected = { address, point ->
+                    homeAddress = address
+                    homePoint = point
+                    errorMessage = null
+                },
+                label = "Home Address *",
+                placeholder = "Search for your home",
+                leadingIcon = Icons.Default.Home
             )
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            OutlinedTextField(
+            LocationAutocompleteField(
                 value = workAddress,
-                onValueChange = { workAddress = it },
-                label = { Text("Work Address (Optional)") },
-                placeholder = { Text("e.g. Makati CBD") },
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Default.Work, contentDescription = null) },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            OutlinedTextField(
-                value = schoolAddress,
-                onValueChange = { schoolAddress = it },
-                label = { Text("School Address (Optional)") },
-                placeholder = { Text("e.g. University Belt, Manila") },
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Default.School, contentDescription = null) },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                onValueChange = {
+                    workAddress = it
+                    workPoint = null
+                },
+                onLocationSelected = { address, point ->
+                    workAddress = address
+                    workPoint = point
+                },
+                label = "Work Address (Optional)",
+                placeholder = "Search for your workplace",
+                leadingIcon = Icons.Default.Work
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -296,15 +273,14 @@ fun OnboardingScreen(
                 onClick = {
                     when {
                         name.isBlank() -> errorMessage = "Please enter your name."
-                        email.isBlank() || !email.contains("@") -> errorMessage = "Please enter a valid email address."
                         homeAddress.isBlank() -> errorMessage = "Please enter your home address."
                         else -> {
                             onCompleteSetup(
                                 name,
-                                email,
                                 homeAddress,
+                                homePoint,
                                 workAddress,
-                                schoolAddress,
+                                workPoint,
                                 selectedColorHex
                             )
                         }

@@ -16,8 +16,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +46,7 @@ fun TopCircleBar(
     onProfileClick: () -> Unit,
     onPairingClick: () -> Unit,
     onAddMemberClick: () -> Unit,
-    onSosClick: () -> Unit,
+    onRefreshClick: () -> Unit,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -163,18 +163,18 @@ fun TopCircleBar(
             )
 
             CircleIconAction(
-                label = "Emergency SOS",
-                container = MaterialTheme.colorScheme.error,
-                content = MaterialTheme.colorScheme.onError,
+                label = "Refresh app",
+                container = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                content = MaterialTheme.colorScheme.primary,
                 icon = { tint ->
                     Icon(
-                        imageVector = Icons.Default.Warning,
+                        imageVector = Icons.Default.Refresh,
                         contentDescription = null,
                         tint = tint,
                         modifier = Modifier.size(19.dp)
                     )
                 },
-                onClick = onSosClick
+                onClick = onRefreshClick
             )
         }
     }

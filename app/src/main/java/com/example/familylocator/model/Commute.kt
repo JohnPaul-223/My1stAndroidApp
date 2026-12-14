@@ -16,6 +16,7 @@ enum class TrackerType(val label: String, val icon: String) {
     LIVE_MOVEMENT("Live Movement", "📍")
 }
 
+@Serializable
 data class DestinationTemplate(
     val id: String,
     val name: String,

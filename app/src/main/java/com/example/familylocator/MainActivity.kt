@@ -57,7 +57,6 @@ import com.example.familylocator.ui.components.OnboardingScreen
 import com.example.familylocator.ui.components.PairingDialog
 import com.example.familylocator.ui.components.ProfileDialog
 import com.example.familylocator.ui.components.SettingsDialog
-import com.example.familylocator.ui.components.SosAlertDialog
 import com.example.familylocator.ui.components.TopCircleBar
 import com.example.familylocator.ui.components.TripHistoryDialog
 import com.example.familylocator.ui.theme.FamilyLocatorTheme
@@ -86,7 +85,6 @@ fun FamilyTrackerScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var showSosDialog by remember { mutableStateOf(false) }
     var isMemberPanelExpanded by rememberSaveable { mutableStateOf(false) }
 
     val permissionsToRequest = remember {
@@ -180,13 +178,13 @@ fun FamilyTrackerScreen(
             onRequestLocationPermission = {
                 locationPermissionLauncher.launch(permissionsToRequest)
             },
-            onCompleteSetup = { name, email, home, work, school, colorHex ->
+            onCompleteSetup = { name, home, homePoint, work, workPoint, colorHex ->
                 viewModel.completeOnboarding(
                     name = name,
-                    email = email,
                     homeAddress = home,
+                    homePoint = homePoint,
                     workAddress = work,
-                    schoolAddress = school,
+                    workPoint = workPoint,
                     colorHex = colorHex
                 )
             }
@@ -261,7 +259,10 @@ fun FamilyTrackerScreen(
                 onProfileClick = { viewModel.showProfileDialog() },
                 onPairingClick = { viewModel.showPairingDialog() },
                 onAddMemberClick = { viewModel.showPairingDialog() },
-                onSosClick = { showSosDialog = true },
+                onRefreshClick = {
+                    viewModel.refreshApp()
+                    scope.launch { snackbarHostState.showSnackbar("Map and connections refreshed") }
+                },
                 onSettingsClick = { viewModel.showSettingsDialog() },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -365,20 +366,9 @@ fun FamilyTrackerScreen(
             }
 
             // Dialogs
-            if (showSosDialog) {
-                SosAlertDialog(
-                    onDismiss = { showSosDialog = false },
-                    onSendAlert = {
-                        scope.launch {
-                            snackbarHostState.showSnackbar("🚨 Emergency SOS Alert Broadcasted!")
-                        }
-                    }
-                )
-            }
-
             if (uiState.showGoingOutDialog) {
                 GoingOutDialog(
-                    userProfile = uiState.userProfile,
+                    templates = uiState.templates,
                     onDismiss = { viewModel.dismissGoingOutDialog() },
                     onStartGoingOut = { name, address, point ->
                         viewModel.startGoingOutTracker(name, address, point)
@@ -390,14 +380,16 @@ fun FamilyTrackerScreen(
                 ProfileDialog(
                     userProfile = uiState.userProfile,
                     onDismiss = { viewModel.dismissProfileDialog() },
-                    onSaveProfile = { name, email, mobile, home, work, school, bio, initials, colorHex ->
+                    onSaveProfile = { name, mobile, home, homePoint, work, workPoint, school, schoolPoint, bio, initials, colorHex ->
                         viewModel.updateProfile(
                             name = name,
-                            email = email,
                             mobile = mobile,
                             homeAddress = home,
+                            homePoint = homePoint,
                             workAddress = work,
+                            workPoint = workPoint,
                             schoolAddress = school,
+                            schoolPoint = schoolPoint,
                             bio = bio,
                             initials = initials,
                             colorHex = colorHex
@@ -425,8 +417,8 @@ fun FamilyTrackerScreen(
             if (uiState.showNewTemplateDialog) {
                 NewTemplateDialog(
                     onDismiss = { viewModel.dismissNewTemplateDialog() },
-                    onSave = { name, address, icon ->
-                        viewModel.createDestinationTemplate(name, address, icon)
+                    onSave = { name, address, icon, point ->
+                        viewModel.createDestinationTemplate(name, address, icon, point)
                     }
                 )
             }
@@ -453,10 +445,14 @@ fun FamilyTrackerScreen(
             if (uiState.showSettingsDialog) {
                 SettingsDialog(
                     members = uiState.members,
+                    profile = uiState.userProfile,
                     templates = uiState.templates,
                     inviteCode = uiState.userProfile.pairingCode,
                     hasLocationPermission = uiState.hasLocationPermission,
                     onDismiss = { viewModel.dismissSettingsDialog() },
+                    onSaveLocations = { home, homePoint, work, workPoint ->
+                        viewModel.updateSavedLocations(home, homePoint, work, workPoint)
+                    },
                     onAddMemberClick = { viewModel.showPairingDialog() },
                     onRemoveMember = { memberId -> viewModel.removeMember(memberId) },
                     onNewTemplateClick = { viewModel.showNewTemplateDialog() },

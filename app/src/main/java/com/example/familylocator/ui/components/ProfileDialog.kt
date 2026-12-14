@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.familylocator.model.GeoPoint
 import com.example.familylocator.model.UserProfile
 
 val avatarColorOptions = listOf("#EC407A", "#42A5F5", "#66BB6A", "#AB47BC", "#FFA726")
@@ -58,11 +58,13 @@ fun ProfileDialog(
     onDismiss: () -> Unit,
     onSaveProfile: (
         name: String,
-        email: String,
         mobile: String,
         homeAddress: String,
+        homePoint: GeoPoint?,
         workAddress: String,
+        workPoint: GeoPoint?,
         schoolAddress: String,
+        schoolPoint: GeoPoint?,
         bio: String,
         initials: String,
         colorHex: String
@@ -70,11 +72,31 @@ fun ProfileDialog(
     onOpenPairing: () -> Unit
 ) {
     var name by remember { mutableStateOf(userProfile.name) }
-    var email by remember { mutableStateOf(userProfile.email) }
     var mobile by remember { mutableStateOf(userProfile.mobile) }
     var homeAddress by remember { mutableStateOf(userProfile.homeAddress) }
+    var homePoint by remember {
+        mutableStateOf(
+            if (userProfile.homeLat != null && userProfile.homeLon != null) {
+                GeoPoint(userProfile.homeLat, userProfile.homeLon)
+            } else null
+        )
+    }
     var workAddress by remember { mutableStateOf(userProfile.workAddress) }
+    var workPoint by remember {
+        mutableStateOf(
+            if (userProfile.workLat != null && userProfile.workLon != null) {
+                GeoPoint(userProfile.workLat, userProfile.workLon)
+            } else null
+        )
+    }
     var schoolAddress by remember { mutableStateOf(userProfile.schoolAddress) }
+    var schoolPoint by remember {
+        mutableStateOf(
+            if (userProfile.schoolLat != null && userProfile.schoolLon != null) {
+                GeoPoint(userProfile.schoolLat, userProfile.schoolLon)
+            } else null
+        )
+    }
     var bio by remember { mutableStateOf(userProfile.bio) }
     var initials by remember { mutableStateOf(userProfile.avatarInitials) }
     var selectedColorHex by remember { mutableStateOf(userProfile.colorHex) }
@@ -140,50 +162,50 @@ fun ProfileDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Email Address") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedTextField(
+                LocationAutocompleteField(
                     value = homeAddress,
-                    onValueChange = { homeAddress = it },
-                    label = { Text("Home Address") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = {
+                        homeAddress = it
+                        homePoint = null
+                    },
+                    onLocationSelected = { address, point ->
+                        homeAddress = address
+                        homePoint = point
+                    },
+                    label = "Home Address",
+                    leadingIcon = Icons.Default.Home
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(
+                LocationAutocompleteField(
                     value = workAddress,
-                    onValueChange = { workAddress = it },
-                    label = { Text("Work Address (Optional)") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Default.Work, contentDescription = null) },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = {
+                        workAddress = it
+                        workPoint = null
+                    },
+                    onLocationSelected = { address, point ->
+                        workAddress = address
+                        workPoint = point
+                    },
+                    label = "Work Address (Optional)",
+                    leadingIcon = Icons.Default.Work
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(
+                LocationAutocompleteField(
                     value = schoolAddress,
-                    onValueChange = { schoolAddress = it },
-                    label = { Text("School Address (Optional)") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Default.School, contentDescription = null) },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = {
+                        schoolAddress = it
+                        schoolPoint = null
+                    },
+                    onLocationSelected = { address, point ->
+                        schoolAddress = address
+                        schoolPoint = point
+                    },
+                    label = "School Address (Optional)",
+                    leadingIcon = Icons.Default.School
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -292,11 +314,13 @@ fun ProfileDialog(
                     if (name.isNotBlank()) {
                         onSaveProfile(
                             name,
-                            email,
                             mobile,
                             homeAddress,
+                            homePoint,
                             workAddress,
+                            workPoint,
                             schoolAddress,
+                            schoolPoint,
                             bio,
                             initials,
                             selectedColorHex

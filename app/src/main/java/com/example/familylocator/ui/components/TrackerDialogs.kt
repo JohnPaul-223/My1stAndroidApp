@@ -12,15 +12,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.Work
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,16 +47,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.familylocator.model.DestinationTemplate
 import com.example.familylocator.model.GeoPoint
-import com.example.familylocator.model.UserProfile
 
 @Composable
 fun GoingOutDialog(
-    userProfile: UserProfile,
+    templates: List<DestinationTemplate>,
     onDismiss: () -> Unit,
     onStartGoingOut: (destinationName: String, destinationAddress: String, destPoint: GeoPoint?) -> Unit
 ) {
     var customDestination by remember { mutableStateOf("") }
+    var customDestinationPoint by remember { mutableStateOf<GeoPoint?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -82,75 +84,78 @@ fun GoingOutDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     text = "Your paired partner will monitor your live movement until you arrive or stop.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (userProfile.workAddress.isNotBlank()) {
-                    Card(
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val pt = if (userProfile.workLat != null && userProfile.workLon != null) {
-                                    GeoPoint(userProfile.workLat, userProfile.workLon)
-                                } else null
-                                onStartGoingOut("Work", userProfile.workAddress, pt)
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                val savedDestinations = templates.filter {
+                    it.trackerType != com.example.familylocator.model.TrackerType.GOING_HOME &&
+                        it.address.isNotBlank()
+                }
+                if (savedDestinations.isNotEmpty()) {
+                    Text(
+                        text = "Saved destinations",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    savedDestinations.forEach { template ->
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onStartGoingOut(
+                                        template.name,
+                                        template.address,
+                                        template.destinationPoint
+                                    )
+                                }
                         ) {
-                            Icon(Icons.Default.Work, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text("Going to Work", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(userProfile.workAddress, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(template.icon, fontSize = 20.sp)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = "Going to ${template.name}",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        text = template.address,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                if (userProfile.schoolAddress.isNotBlank()) {
-                    Card(
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val pt = if (userProfile.schoolLat != null && userProfile.schoolLon != null) {
-                                    GeoPoint(userProfile.schoolLat, userProfile.schoolLon)
-                                } else null
-                                onStartGoingOut("School", userProfile.schoolAddress, pt)
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.School, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text("Going to School", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(userProfile.schoolAddress, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-
-                OutlinedTextField(
+                LocationAutocompleteField(
                     value = customDestination,
-                    onValueChange = { customDestination = it },
-                    label = { Text("Where are you going? (Optional)") },
-                    placeholder = { Text("e.g. Grocery, Mall, Errands") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = {
+                        customDestination = it
+                        customDestinationPoint = null
+                    },
+                    onLocationSelected = { address, point ->
+                        customDestination = address
+                        customDestinationPoint = point
+                    },
+                    label = "Where are you going? (Optional)",
+                    placeholder = "Search for a destination",
+                    leadingIcon = Icons.Default.Place
                 )
             }
         },
@@ -158,7 +163,7 @@ fun GoingOutDialog(
             Button(
                 onClick = {
                     val label = customDestination.trim().ifBlank { "General Outing" }
-                    onStartGoingOut(label, label, null)
+                    onStartGoingOut(label, label, customDestinationPoint)
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00796B)),
                 shape = RoundedCornerShape(10.dp)
