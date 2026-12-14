@@ -12,7 +12,8 @@ enum class CommuteMode {
 @Serializable
 enum class TrackerType(val label: String, val icon: String) {
     GOING_HOME("Going Home", "🏠"),
-    GOING_OUT("Going Out", "🚶")
+    GOING_OUT("Going Out", "🚶"),
+    LIVE_MOVEMENT("Live Movement", "📍")
 }
 
 data class DestinationTemplate(

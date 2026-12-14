@@ -23,7 +23,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -69,14 +68,29 @@ class LocationForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START_TRACKING -> startForegroundTracking()
-            ACTION_STOP_TRACKING -> stopForegroundTracking()
+        val monitoringActive = UserPreferences(applicationContext).loadUserProfile().isMonitoringActive
+        return try {
+            when (intent?.action) {
+                ACTION_START_TRACKING -> startForegroundTracking()
+                ACTION_STOP_TRACKING -> stopForegroundTracking()
+                null -> if (monitoringActive) startForegroundTracking() else stopSelf(startId)
+            }
+            START_STICKY
+        } catch (_: SecurityException) {
+            trackingJob?.cancel()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            START_NOT_STICKY
         }
-        return START_STICKY
     }
 
     private fun startForegroundTracking() {
+        if (!DeviceLocationManager(applicationContext).hasLocationPermission()) {
+            trackingJob?.cancel()
+            stopSelf()
+            return
+        }
+
         val notification = buildNotification("Sharing live GPS movement")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -96,7 +110,7 @@ class LocationForegroundService : Service() {
             var lastGeocodeTime = 0L
             var cachedAddress = ""
 
-            locationManager.getLocationUpdates(4000L).collectLatest { location ->
+            locationManager.getLocationUpdates(4000L).collect { location ->
                 val speedKmh = (location.speed * 3.6).toInt().coerceAtLeast(0)
                 val statusText = if (speedKmh > 0) {
                     "Moving at $speedKmh km/h • Live GPS Active"
@@ -127,7 +141,7 @@ class LocationForegroundService : Service() {
                         speedKmh > 2 -> MemberActivityType.WALKING
                         else -> MemberActivityType.STATIONARY
                     }
-                    locationRepository.updateMyLocation(
+                    locationRepository.updateLocationHeartbeat(
                         MemberLocationDto(
                             userId = profile.id,
                             circleId = profile.pairChannelId,
@@ -142,7 +156,7 @@ class LocationForegroundService : Service() {
                             speedKmh = speedKmh,
                             colorHex = profile.colorHex,
                             activityType = activity.name,
-                            lastSeen = "Just now"
+                            lastSeen = System.currentTimeMillis().toString()
                         )
                     )
                 }

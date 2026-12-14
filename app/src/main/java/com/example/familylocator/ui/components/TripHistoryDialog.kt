@@ -55,17 +55,23 @@ import java.util.Locale
 fun TripHistoryDialog(
     trips: List<TripHistoryEntry>,
     myUserId: String,
+    ownerUserIdFilter: String? = null,
+    ownerNameFilter: String? = null,
     onDismiss: () -> Unit,
     onViewTripOnMap: (TripHistoryEntry) -> Unit,
     onDeleteTrip: (TripHistoryEntry) -> Unit
 ) {
     var filterTab by remember { mutableIntStateOf(0) } // 0 = Both Users, 1 = Mine, 2 = Partner
 
-    val filteredTrips = remember(trips, filterTab, myUserId) {
-        when (filterTab) {
-            1 -> trips.filter { it.ownerUserId == myUserId }
-            2 -> trips.filter { it.ownerUserId != myUserId }
-            else -> trips
+    val filteredTrips = remember(trips, filterTab, myUserId, ownerUserIdFilter) {
+        if (ownerUserIdFilter != null) {
+            trips.filter { it.ownerUserId == ownerUserIdFilter }
+        } else {
+            when (filterTab) {
+                1 -> trips.filter { it.ownerUserId == myUserId }
+                2 -> trips.filter { it.ownerUserId != myUserId }
+                else -> trips
+            }
         }
     }
 
@@ -109,12 +115,17 @@ fun TripHistoryDialog(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "Trip & Movement History",
+                                text = ownerUserIdFilter?.let { "${ownerNameFilter ?: "Member"}'s Movement History" }
+                                    ?: "Trip & Movement History",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Shared Going Home & Going Out logs",
+                                text = if (ownerUserIdFilter != null) {
+                                    "Live movement traces and trips"
+                                } else {
+                                    "Your and your connected member's trips"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -128,26 +139,27 @@ fun TripHistoryDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Filter Tabs: Both Users / Mine / Partner
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = filterTab == 0,
-                        onClick = { filterTab = 0 },
-                        label = { Text("Both (${trips.size})", fontSize = 12.sp) }
-                    )
-                    FilterChip(
-                        selected = filterTab == 1,
-                        onClick = { filterTab = 1 },
-                        label = { Text("You (${trips.count { it.ownerUserId == myUserId }})", fontSize = 12.sp) }
-                    )
-                    FilterChip(
-                        selected = filterTab == 2,
-                        onClick = { filterTab = 2 },
-                        label = { Text("Partner (${trips.count { it.ownerUserId != myUserId }})", fontSize = 12.sp) }
-                    )
+                // Show the global filters only when history was opened for the whole circle.
+                if (ownerUserIdFilter == null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = filterTab == 0,
+                            onClick = { filterTab = 0 },
+                            label = { Text("Both (${trips.size})", fontSize = 12.sp) }
+                        )
+                        FilterChip(
+                            selected = filterTab == 1,
+                            onClick = { filterTab = 1 },
+                            label = { Text("You (${trips.count { it.ownerUserId == myUserId }})", fontSize = 12.sp) }
+                        )
+                        FilterChip(
+                            selected = filterTab == 2,
+                            onClick = { filterTab = 2 },
+                            label = { Text("Partner (${trips.count { it.ownerUserId != myUserId }})", fontSize = 12.sp) }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -159,7 +171,11 @@ fun TripHistoryDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No Going Home or Going Out trips recorded yet.",
+                            text = if (ownerUserIdFilter != null) {
+                                "No movement history saved for this person yet."
+                            } else {
+                                "No movement history recorded yet."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -244,13 +260,15 @@ private fun TripHistoryCard(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Delete trip history",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
-                    )
+                if (trip.status != "ACTIVE") {
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete trip history",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
@@ -302,7 +320,7 @@ private fun TripHistoryCard(
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("View Line", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("View Route", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

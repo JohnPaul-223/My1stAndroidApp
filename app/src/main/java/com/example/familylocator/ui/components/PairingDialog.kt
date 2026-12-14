@@ -144,7 +144,7 @@ fun PairingDialog(
         },
         title = {
             Text(
-                text = "Share Location via QR",
+                text = if (userProfile.isPaired) "Connection" else "Pair & Share Location",
                 textAlign = TextAlign.Center,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleLarge
@@ -156,7 +156,11 @@ fun PairingDialog(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Send your QR code to another user or scan theirs so you both see each other's live location.",
+                    text = if (userProfile.isPaired) {
+                        "You and ${userProfile.partnerName ?: "your partner"} are connected. Open their member card below the map to view their live location and history."
+                    } else {
+                        "One person shares their QR code. The other scans it. Both apps then connect and share live locations."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -164,7 +168,8 @@ fun PairingDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Real Scannable QR Code Card
+                if (!userProfile.isPaired) {
+                    // Real Scannable QR Code Card
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color.White,
@@ -247,6 +252,7 @@ fun PairingDialog(
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
+                }
 
                 if (errorMessage != null) {
                     Text(
@@ -279,6 +285,15 @@ fun PairingDialog(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (userProfile.isMonitoringActive) {
+                                    "Both users can view each other's live location"
+                                } else {
+                                    "Connected · Location monitoring is paused"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(

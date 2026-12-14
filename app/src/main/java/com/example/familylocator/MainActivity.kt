@@ -43,7 +43,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.familylocator.model.CommuteMode
 import com.example.familylocator.service.LocationForegroundService
-import com.example.familylocator.ui.components.AddMemberDialog
 import com.example.familylocator.ui.components.CommuteArrivedSheet
 import com.example.familylocator.ui.components.CommutePreviewSheet
 import com.example.familylocator.ui.components.FloatingMapControls
@@ -86,7 +85,6 @@ fun FamilyTrackerScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var showAddMemberDialog by remember { mutableStateOf(false) }
     var showSosDialog by remember { mutableStateOf(false) }
     var isMemberPanelExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -131,10 +129,18 @@ fun FamilyTrackerScreen(
     }
 
     // Manage Background Location Foreground Service lifecycle
-    LaunchedEffect(uiState.isMonitoringActive, uiState.commuteMode, uiState.hasLocationPermission) {
-        if (uiState.hasLocationPermission && (uiState.isMonitoringActive || uiState.commuteMode == CommuteMode.TRACKING)) {
+    LaunchedEffect(
+        uiState.isMonitoringActive,
+        uiState.isSharingLocation,
+        uiState.commuteMode,
+        uiState.hasLocationPermission
+    ) {
+        val shouldTrackInBackground = uiState.isMonitoringActive ||
+            uiState.isSharingLocation ||
+            uiState.commuteMode == CommuteMode.TRACKING
+        if (uiState.hasLocationPermission && shouldTrackInBackground) {
             LocationForegroundService.start(context)
-        } else if (uiState.commuteMode == CommuteMode.HOME && !uiState.isMonitoringActive) {
+        } else {
             LocationForegroundService.stop(context)
         }
     }
@@ -178,7 +184,10 @@ fun FamilyTrackerScreen(
                 selectedHistoryTrip = uiState.selectedHistoryTrip,
                 cameraFocusNonce = uiState.cameraFocusNonce,
                 styleUrl = uiState.mapStyleUrl,
-                onSelectMember = { member -> viewModel.selectMember(member) },
+                onSelectMember = { member ->
+                    viewModel.selectMember(member)
+                    isMemberPanelExpanded = true
+                },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -219,11 +228,11 @@ fun FamilyTrackerScreen(
             TopCircleBar(
                 userProfile = uiState.userProfile,
                 circleName = uiState.currentCircleName,
-                memberCount = uiState.members.size,
+                memberCount = uiState.members.count { !it.isSelf },
                 onCircleClick = { viewModel.showPairingDialog() },
                 onProfileClick = { viewModel.showProfileDialog() },
                 onPairingClick = { viewModel.showPairingDialog() },
-                onAddMemberClick = { showAddMemberDialog = true },
+                onAddMemberClick = { viewModel.showPairingDialog() },
                 onSosClick = { showSosDialog = true },
                 onSettingsClick = { viewModel.showSettingsDialog() },
                 modifier = Modifier
@@ -255,8 +264,10 @@ fun FamilyTrackerScreen(
                             onStartGoingHome = { viewModel.startGoingHomeTracker() },
                             onStartGoingOut = { viewModel.showGoingOutDialog() },
                             onStopMonitorBoth = { viewModel.stopMonitorForBoth() },
-                            onViewPartnerOnMap = { partner -> viewModel.selectMember(partner) },
-                            onOpenPairing = { viewModel.showPairingDialog() }
+                            onViewPartnerOnMap = { partner ->
+                                viewModel.selectMember(partner)
+                                isMemberPanelExpanded = true
+                            }
                         )
 
                         MemberBottomSheetContent(
@@ -264,10 +275,11 @@ fun FamilyTrackerScreen(
                             selectedMember = uiState.selectedMember,
                             isSharingLocation = uiState.isSharingLocation,
                             isPaired = uiState.userProfile.isPaired,
+                            partnerName = uiState.userProfile.partnerName,
                             partnerMovementLogs = uiState.partnerMovementLogs,
                             onSharingChange = { enabled -> viewModel.toggleLocationSharing(enabled) },
                             onSelectMember = { member -> viewModel.selectMember(member) },
-                            onOpenHistory = { viewModel.showHistoryDialog() },
+                            onOpenHistory = { member -> viewModel.showHistoryDialog(member?.id) },
                             isExpanded = isMemberPanelExpanded,
                             onExpandedChange = { isMemberPanelExpanded = it }
                         )
@@ -325,13 +337,6 @@ fun FamilyTrackerScreen(
             }
 
             // Dialogs
-            if (showAddMemberDialog) {
-                AddMemberDialog(
-                    inviteCode = uiState.userProfile.pairingCode,
-                    onDismiss = { showAddMemberDialog = false }
-                )
-            }
-
             if (showSosDialog) {
                 SosAlertDialog(
                     onDismiss = { showSosDialog = false },
@@ -402,6 +407,15 @@ fun FamilyTrackerScreen(
                 TripHistoryDialog(
                     trips = uiState.tripHistory,
                     myUserId = uiState.userProfile.id,
+                    ownerUserIdFilter = uiState.historyOwnerId,
+                    ownerNameFilter = uiState.historyOwnerId?.let { ownerId ->
+                        if (ownerId == uiState.userProfile.id) {
+                            "${uiState.userProfile.name} (You)"
+                        } else {
+                            uiState.members.firstOrNull { it.id == ownerId }?.name
+                                ?: uiState.userProfile.partnerName
+                        }
+                    },
                     onDismiss = { viewModel.dismissHistoryDialog() },
                     onViewTripOnMap = { trip -> viewModel.viewHistoryTripOnMap(trip) },
                     onDeleteTrip = { trip -> viewModel.deleteHistoryEntry(trip.id) }

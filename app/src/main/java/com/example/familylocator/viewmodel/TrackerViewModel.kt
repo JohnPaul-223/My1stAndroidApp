@@ -38,6 +38,8 @@ import java.util.Locale
 val StyleLiberty = "https://tiles.openfreemap.org/styles/liberty"
 val StyleBright = "https://tiles.openfreemap.org/styles/bright"
 
+private const val MAX_MOVEMENT_TRACE_POINTS = 1_200
+
 data class TrackerUiState(
     val hasCompletedOnboarding: Boolean = false,
     val hasLocationPermission: Boolean = false,
@@ -45,7 +47,7 @@ data class TrackerUiState(
     val userProfile: UserProfile = UserProfile(),
     val members: List<Member> = emptyList(),
     val selectedMember: Member? = null,
-    val isSharingLocation: Boolean = true,
+    val isSharingLocation: Boolean = false,
     val currentCircleName: String = "My Tracker",
     val mapStyleUrl: String = StyleLiberty,
     val isSatelliteView: Boolean = false,
@@ -65,6 +67,7 @@ data class TrackerUiState(
     val tripHistory: List<TripHistoryEntry> = emptyList(),
     val selectedHistoryTrip: TripHistoryEntry? = null,
     val showHistoryDialog: Boolean = false,
+    val historyOwnerId: String? = null,
     val partnerAlertMessage: String? = null,
     val pairingErrorMessage: String? = null,
     val cameraFocusNonce: Int = 0,
@@ -120,6 +123,17 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         val hasPermission = locationManager.hasLocationPermission()
         val templates = buildTemplatesFromProfile(loadedProfile)
         val savedHistory = prefs.loadTripHistory()
+        val resumeLegacyPair = loadedProfile.isPaired &&
+            !loadedProfile.isMonitoringActive &&
+            prefs.getLastMonitorStopTimestamp() == 0L
+        val initialProfile = if (resumeLegacyPair) {
+            loadedProfile.copy(isMonitoringActive = true).also(prefs::saveUserProfile)
+        } else {
+            loadedProfile
+        }
+        val restoredActiveTrip = savedHistory.firstOrNull {
+            it.ownerUserId == initialProfile.id && it.status == "ACTIVE"
+        }
 
         val initialSelf = if (onboardingDone && loadedProfile.name.isNotBlank()) {
             listOf(
@@ -146,22 +160,54 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         _uiState.value = _uiState.value.copy(
             hasCompletedOnboarding = onboardingDone,
             hasLocationPermission = hasPermission,
-            userProfile = loadedProfile,
+            userProfile = initialProfile,
             members = initialSelf,
             templates = templates,
             tripHistory = savedHistory,
-            isMonitoringActive = loadedProfile.isMonitoringActive,
-            currentCircleName = if (loadedProfile.isPaired) {
-                "Paired: ${loadedProfile.partnerName ?: "Partner"}"
+            isMonitoringActive = initialProfile.isMonitoringActive,
+            isSharingLocation = initialProfile.isMonitoringActive,
+            activeTrackerType = restoredActiveTrip?.trackerType,
+            activeTrackerDestination = restoredActiveTrip?.destinationName,
+            trackerStartTimeMs = restoredActiveTrip?.startTimeMs ?: 0L,
+            trackerStartPoint = restoredActiveTrip?.startPoint,
+            trackerDestinationPoint = restoredActiveTrip?.destinationPoint,
+            selfMovementTrail = restoredActiveTrip?.routePoints.orEmpty(),
+            trackerDistanceTraveledKm = restoredActiveTrip?.distanceKm ?: 0.0,
+            selfMaxSpeedKmh = restoredActiveTrip?.maxSpeedKmh ?: 0,
+            selectedTemplate = restoredActiveTrip
+                ?.takeIf { it.trackerType != TrackerType.LIVE_MOVEMENT }
+                ?.let {
+                    DestinationTemplate(
+                        id = "restored_${it.id}",
+                        name = it.destinationName,
+                        address = it.destinationAddress,
+                        icon = it.trackerType.icon,
+                        destinationPoint = it.destinationPoint,
+                        trackerType = it.trackerType
+                    )
+                },
+            commuteMode = if (restoredActiveTrip?.trackerType == TrackerType.GOING_HOME ||
+                restoredActiveTrip?.trackerType == TrackerType.GOING_OUT
+            ) CommuteMode.TRACKING else CommuteMode.HOME,
+            currentCircleName = if (initialProfile.isPaired) {
+                "Paired: ${initialProfile.partnerName ?: "Partner"}"
             } else {
                 "My Live Map"
             }
         )
 
+        restoredActiveTrip?.let {
+            activeSelfTripId = it.id
+            monitorSessionStartTs = it.startTimeMs
+        }
+        if (initialProfile.isMonitoringActive && restoredActiveTrip == null) {
+            beginLiveMovementSession()
+        }
+
         if (hasPermission) {
             startLocationTracking()
         }
-        observePairChannel(loadedProfile.pairChannelId)
+        observePairChannel(initialProfile.pairChannelId)
     }
 
     fun refreshLocationPermissionState() {
@@ -294,7 +340,9 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         var updatedStartPoint = _uiState.value.trackerStartPoint
         var updatedMaxSpeed = _uiState.value.selfMaxSpeedKmh
 
-        if (_uiState.value.commuteMode == CommuteMode.TRACKING) {
+        if (_uiState.value.commuteMode == CommuteMode.TRACKING ||
+            _uiState.value.activeTrackerType == TrackerType.LIVE_MOVEMENT
+        ) {
             val newPoint = GeoPoint(lat, lon)
             if (updatedStartPoint == null) {
                 updatedStartPoint = newPoint
@@ -316,7 +364,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 val stepMeters = distanceMeters(lastPoint.lat, lastPoint.lon, lat, lon)
                 if (stepMeters >= 8.0) {
-                    updatedTrail = (updatedTrail + newPoint).takeLast(120)
+                    updatedTrail = (updatedTrail + newPoint).takeLast(MAX_MOVEMENT_TRACE_POINTS)
                     updatedDistanceTraveled += (stepMeters / 1000.0)
                 }
             }
@@ -366,7 +414,9 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             cameraFocusNonce = if (firstFix) _uiState.value.cameraFocusNonce + 1 else _uiState.value.cameraFocusNonce
         )
 
-        if (_uiState.value.commuteMode == CommuteMode.TRACKING) {
+        if (_uiState.value.commuteMode == CommuteMode.TRACKING ||
+            _uiState.value.activeTrackerType == TrackerType.LIVE_MOVEMENT
+        ) {
             val destPoint = _uiState.value.selectedTemplate?.destinationPoint ?: _uiState.value.trackerDestinationPoint
             if (destPoint != null) {
                 val distMeters = distanceMeters(lat, lon, destPoint.lat, destPoint.lon)
@@ -399,25 +449,36 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         partnerRealtimeJob?.cancel()
         partnerRealtimeJob = viewModelScope.launch {
             repository.observeCircleMembersRealtime(channelId).collect { remoteMembers ->
-                val myId = _uiState.value.userProfile.id
-                val remotePartner = remoteMembers.firstOrNull { it.id != myId } ?: return@collect
-
                 val currentState = _uiState.value
+                val myId = currentState.userProfile.id
+                val remotePartner = remoteMembers.firstOrNull {
+                    it.id != myId &&
+                        (currentState.userProfile.partnerId.isNullOrBlank() ||
+                            it.id == currentState.userProfile.partnerId)
+                } ?: return@collect
+
                 var updatedProfile = currentState.userProfile
                 var alertMsg: String? = null
+                var shouldStartLocalMonitor = false
 
                 if (!updatedProfile.isPaired) {
                     updatedProfile = updatedProfile.copy(
                         isPaired = true,
                         partnerId = remotePartner.id,
-                        partnerName = remotePartner.name
+                        partnerName = remotePartner.name,
+                        pairChannelId = channelId,
+                        isMonitoringActive = true
                     )
                     prefs.saveUserProfile(updatedProfile)
-                    alertMsg = "🔗 ${remotePartner.name} scanned your QR & connected!"
-                } else if (updatedProfile.partnerName != remotePartner.name) {
+                    shouldStartLocalMonitor = !currentState.isMonitoringActive
+                    alertMsg = "🔗 Connected to ${remotePartner.name}. Live location sharing is on."
+                } else if (updatedProfile.partnerId != remotePartner.id ||
+                    updatedProfile.partnerName != remotePartner.name
+                ) {
                     updatedProfile = updatedProfile.copy(
                         partnerId = remotePartner.id,
-                        partnerName = remotePartner.name
+                        partnerName = remotePartner.name,
+                        pairChannelId = channelId
                     )
                     prefs.saveUserProfile(updatedProfile)
                 }
@@ -442,6 +503,18 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                         )
                         activeSelfTripId = null
                     }
+                    _uiState.value.tripHistory.firstOrNull {
+                        it.ownerUserId == remotePartner.id && it.status == "ACTIVE"
+                    }?.let { partnerTrip ->
+                        finalizeHistoryEntry(
+                            tripId = partnerTrip.id,
+                            outcome = "STOPPED",
+                            endTimeMs = stopTs,
+                            endEvent = CommuteLogEvent(getCurrentTimeStr(), "🛑 ${remotePartner.name} stopped sharing")
+                        )
+                    }
+                    lastPartnerTrackerType = null
+                    lastPartnerRouteKey = null
 
                     val partnerLog = CommuteLogEvent(
                         getCurrentTimeStr(),
@@ -453,9 +526,14 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                         isSharingLocation = false,
                         activeTrackerType = null,
                         activeTrackerDestination = null,
+                        trackerStartTimeMs = 0L,
                         trackerStartPoint = null,
                         trackerDestinationPoint = null,
+                        trackerDistanceTraveledKm = 0.0,
+                        selfMovementTrail = emptyList(),
+                        partnerMovementTrail = emptyList(),
                         selfPlannedRoutePoints = emptyList(),
+                        partnerPlannedRoutePoints = emptyList(),
                         commuteMode = CommuteMode.HOME,
                         selectedTemplate = null,
                         partnerAlertMessage = "🛑 Monitoring stopped by ${remotePartner.name}",
@@ -516,9 +594,39 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 // Track partner movement trail, Start->Destination route line, and shared history
-                var partnerTrail = currentState.partnerMovementTrail
+                val savedPartnerTrip = remotePartner.tripStartTimeMs?.let { startTime ->
+                    currentState.tripHistory.firstOrNull {
+                        it.ownerUserId == remotePartner.id &&
+                            it.startTimeMs == startTime &&
+                            it.status == "ACTIVE"
+                    }
+                }
+                var partnerTrail = currentState.partnerMovementTrail.ifEmpty {
+                    savedPartnerTrip?.routePoints.orEmpty()
+                }
                 var partnerPlanned = currentState.partnerPlannedRoutePoints
                 val newPoint = GeoPoint(remotePartner.lat, remotePartner.lon)
+                val partnerTrackerChanged = remotePartner.activeTrackerType != lastPartnerTrackerType
+                if (partnerTrackerChanged && lastPartnerTrackerType != null) {
+                    partnerTrail = emptyList()
+                    partnerPlanned = emptyList()
+                    lastPartnerRouteKey = null
+                    _uiState.value.tripHistory.firstOrNull {
+                        it.ownerUserId == remotePartner.id &&
+                            it.status == "ACTIVE" &&
+                            it.trackerType != remotePartner.activeTrackerType
+                    }?.let { previousTrip ->
+                        finalizeHistoryEntry(
+                            tripId = previousTrip.id,
+                            outcome = "STOPPED",
+                            endTimeMs = remotePartner.tripStartTimeMs ?: System.currentTimeMillis(),
+                            endEvent = CommuteLogEvent(
+                                getCurrentTimeStr(),
+                                "📍 ${remotePartner.name} started a new tracking session"
+                            )
+                        )
+                    }
+                }
 
                 if (remotePartner.activeTrackerType != null) {
                     val effectiveStart = remotePartner.startPoint ?: partnerTrail.firstOrNull() ?: newPoint
@@ -527,7 +635,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                     } else {
                         val lastTrailPoint = partnerTrail.last()
                         if (distanceMeters(lastTrailPoint.lat, lastTrailPoint.lon, newPoint.lat, newPoint.lon) >= 8.0) {
-                            partnerTrail = (partnerTrail + newPoint).takeLast(120)
+                            partnerTrail = (partnerTrail + newPoint).takeLast(MAX_MOVEMENT_TRACE_POINTS)
                         }
                     }
 
@@ -607,7 +715,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                             events = if (moveEvent != null) listOf(moveEvent) + entry.events else entry.events
                         )
                     }
-                } else if (remotePartner.activeTrackerType == null && lastPartnerTrackerType != null) {
+                } else if (lastPartnerTrackerType != null) {
                     val msg = "✅ ${remotePartner.name} finished ${lastPartnerTrackerType?.label} tracker"
                     alertMsg = msg
                     val ev = CommuteLogEvent(getCurrentTimeStr(), msg)
@@ -637,13 +745,18 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
                 _uiState.value = _uiState.value.copy(
                     userProfile = updatedProfile,
-                    currentCircleName = "Paired: ${remotePartner.name}",
+                    currentCircleName = "Connected: ${remotePartner.name}",
+                    isMonitoringActive = updatedProfile.isMonitoringActive,
+                    isSharingLocation = updatedProfile.isMonitoringActive,
                     members = updatedList,
                     partnerMovementTrail = partnerTrail,
                     partnerMovementLogs = partnerLogs.take(30),
                     partnerAlertMessage = alertMsg ?: _uiState.value.partnerAlertMessage,
                     selectedMember = if (_uiState.value.selectedMember?.id == enrichedPartner.id) enrichedPartner else _uiState.value.selectedMember
                 )
+                if (shouldStartLocalMonitor) {
+                    beginLiveMovementSession()
+                }
             }
         }
     }
@@ -656,18 +769,25 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         _uiState.value = _uiState.value.copy(pairingErrorMessage = null)
     }
 
-    fun showHistoryDialog() {
-        _uiState.value = _uiState.value.copy(showHistoryDialog = true)
+    fun showHistoryDialog(ownerUserId: String? = null) {
+        _uiState.value = _uiState.value.copy(
+            showHistoryDialog = true,
+            historyOwnerId = ownerUserId
+        )
     }
 
     fun dismissHistoryDialog() {
-        _uiState.value = _uiState.value.copy(showHistoryDialog = false)
+        _uiState.value = _uiState.value.copy(
+            showHistoryDialog = false,
+            historyOwnerId = null
+        )
     }
 
     fun deleteHistoryEntry(tripId: String) {
         val state = _uiState.value
+        val tripToDelete = state.tripHistory.firstOrNull { it.id == tripId } ?: return
+        if (tripToDelete.status == "ACTIVE") return
         val updatedHistory = state.tripHistory.filterNot { it.id == tripId }
-        if (updatedHistory.size == state.tripHistory.size) return
 
         prefs.saveTripHistory(updatedHistory)
         val deletedSelectedTrip = state.selectedHistoryTrip?.id == tripId
@@ -682,6 +802,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         _uiState.value = _uiState.value.copy(
             selectedHistoryTrip = trip,
             showHistoryDialog = false,
+            historyOwnerId = null,
             cameraFocusNonce = _uiState.value.cameraFocusNonce + 1
         )
     }
@@ -715,16 +836,72 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleLocationSharing(enabled: Boolean) {
         if (enabled) {
-            monitorSessionStartTs = System.currentTimeMillis()
-            _uiState.value = _uiState.value.copy(isSharingLocation = true)
-            publishSelfToRemote(force = true)
-        } else {
-            if (_uiState.value.userProfile.isPaired) {
-                stopMonitorForBoth()
-            } else {
-                _uiState.value = _uiState.value.copy(isSharingLocation = false)
+            if (!_uiState.value.isMonitoringActive) {
+                beginLiveMovementSession()
             }
+        } else {
+            stopMonitorForBoth()
         }
+    }
+
+    private fun beginLiveMovementSession() {
+        val state = _uiState.value
+        val currentTripIsActive = activeSelfTripId?.let { activeId ->
+            state.tripHistory.any { it.id == activeId && it.status == "ACTIVE" }
+        } == true
+        if (currentTripIsActive) return
+
+        val startedAt = System.currentTimeMillis()
+        val profile = state.userProfile.copy(isMonitoringActive = true)
+        val startPoint = if (state.currentLat != null && state.currentLon != null) {
+            GeoPoint(state.currentLat, state.currentLon)
+        } else {
+            null
+        }
+        val tripId = "${profile.id}_$startedAt"
+        val startEvent = CommuteLogEvent(
+            getCurrentTimeStr(),
+            "📍 Live location sharing started"
+        )
+        monitorSessionStartTs = startedAt
+        activeSelfTripId = tripId
+        prefs.saveUserProfile(profile)
+        prependHistoryEntry(
+            TripHistoryEntry(
+                id = tripId,
+                ownerUserId = profile.id,
+                ownerName = "${profile.name.ifBlank { "You" }} (You)",
+                trackerType = TrackerType.LIVE_MOVEMENT,
+                destinationName = "Live movement",
+                destinationAddress = "Shared live location",
+                startAddress = state.currentAddress,
+                startTimeMs = startedAt,
+                maxSpeedKmh = state.currentSpeedKmh,
+                status = "ACTIVE",
+                startPoint = startPoint,
+                routePoints = listOfNotNull(startPoint),
+                events = listOf(startEvent)
+            )
+        )
+        _uiState.value = _uiState.value.copy(
+            userProfile = profile,
+            isMonitoringActive = true,
+            isSharingLocation = true,
+            activeTrackerType = TrackerType.LIVE_MOVEMENT,
+            activeTrackerDestination = "Live movement",
+            trackerStartTimeMs = startedAt,
+            trackerStartPoint = startPoint,
+            trackerDestinationPoint = null,
+            selfMovementTrail = listOfNotNull(startPoint),
+            trackerDistanceTraveledKm = 0.0,
+            selfMaxSpeedKmh = state.currentSpeedKmh,
+            selectedTemplate = null,
+            selectedHistoryTrip = null,
+            commuteMode = CommuteMode.HOME,
+            commuteLogs = listOf(startEvent)
+        )
+        refreshSelfMemberInList()
+        publishSelfToRemote(force = true)
     }
 
     fun toggleSatelliteView() {
@@ -752,52 +929,54 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             _uiState.value = _uiState.value.copy(pairingErrorMessage = "You cannot scan or enter your own QR code.")
             return
         }
+        if (currentProfile.isPaired) {
+            val message = if (currentProfile.partnerId == parsed.userId) {
+                "You are already connected to ${currentProfile.partnerName ?: parsed.name}."
+            } else {
+                "Unlink from ${currentProfile.partnerName ?: "your current partner"} before connecting to someone else."
+            }
+            _uiState.value = _uiState.value.copy(pairingErrorMessage = message)
+            return
+        }
 
         val sharedChannel = "pair_${parsed.pairingCode.uppercase()}"
         val updatedProfile = currentProfile.copy(
             isPaired = true,
             partnerId = parsed.userId,
             partnerName = parsed.name,
-            pairChannelId = sharedChannel
+            pairChannelId = sharedChannel,
+            isMonitoringActive = true
         )
         prefs.saveUserProfile(updatedProfile)
-        monitorSessionStartTs = System.currentTimeMillis()
 
         val selfMember = _uiState.value.members.firstOrNull { it.isSelf }
-        val placeholderPartner = Member(
-            id = parsed.userId,
-            name = parsed.name,
-            avatarInitials = computeInitials(parsed.name),
-            status = "Connected • Fetching GPS...",
-            address = "Syncing location...",
-            lastSeen = "Now",
-            battery = 100,
-            lat = _uiState.value.currentLat ?: 14.5995,
-            lon = _uiState.value.currentLon ?: 120.9842,
-            color = try {
-                androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(parsed.colorHex))
-            } catch (_: Exception) {
-                androidx.compose.ui.graphics.Color(0xFF42A5F5)
-            }
-        )
-
         _uiState.value = _uiState.value.copy(
             userProfile = updatedProfile,
-            currentCircleName = "Paired: ${parsed.name}",
+            currentCircleName = "Connected: ${parsed.name}",
+            isMonitoringActive = true,
             isSharingLocation = true,
-            members = listOfNotNull(selfMember, placeholderPartner),
+            members = listOfNotNull(selfMember),
             showPairingDialog = false,
             pairingErrorMessage = null,
-            partnerAlertMessage = "🔗 Connected with ${parsed.name}!"
+            partnerAlertMessage = "🔗 Connected with ${parsed.name}. Live location sharing is on."
         )
 
         observePairChannel(sharedChannel)
-        publishSelfToRemote(force = true)
+        beginLiveMovementSession()
     }
 
     fun unpairPartner() {
         val currentProfile = _uiState.value.userProfile
         val ownChannel = "pair_${currentProfile.pairingCode}"
+        activeSelfTripId?.let { id ->
+            finalizeHistoryEntry(
+                tripId = id,
+                outcome = "STOPPED",
+                endTimeMs = System.currentTimeMillis(),
+                endEvent = CommuteLogEvent(getCurrentTimeStr(), "🔓 Location sharing disconnected")
+            )
+            activeSelfTripId = null
+        }
         val updatedProfile = currentProfile.copy(
             isPaired = false,
             partnerId = null,
@@ -813,13 +992,18 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             currentCircleName = "My Live Map",
             members = listOfNotNull(selfMember),
             isMonitoringActive = false,
+            isSharingLocation = false,
             activeTrackerType = null,
             activeTrackerDestination = null,
+            trackerStartTimeMs = 0L,
             trackerStartPoint = null,
             trackerDestinationPoint = null,
+            trackerDistanceTraveledKm = 0.0,
+            selfMovementTrail = emptyList(),
             selfPlannedRoutePoints = emptyList(),
             partnerPlannedRoutePoints = emptyList(),
             commuteMode = CommuteMode.HOME,
+            selectedMember = null,
             partnerMovementTrail = emptyList(),
             partnerMovementLogs = emptyList(),
             showPairingDialog = false
@@ -877,6 +1061,23 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         destinationAddress: String,
         template: DestinationTemplate
     ) {
+        activeSelfTripId?.let { previousTripId ->
+            val previousTrip = _uiState.value.tripHistory.firstOrNull {
+                it.id == previousTripId && it.status == "ACTIVE"
+            }
+            if (previousTrip != null) {
+                finalizeHistoryEntry(
+                    tripId = previousTripId,
+                    outcome = "STOPPED",
+                    endTimeMs = System.currentTimeMillis(),
+                    endEvent = CommuteLogEvent(
+                        getCurrentTimeStr(),
+                        "🛑 Started a new movement tracker"
+                    )
+                )
+            }
+            activeSelfTripId = null
+        }
         monitorSessionStartTs = System.currentTimeMillis()
         val updatedProfile = _uiState.value.userProfile.copy(isMonitoringActive = true)
         prefs.saveUserProfile(updatedProfile)
@@ -977,7 +1178,14 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 tripId = id,
                 outcome = "STOPPED",
                 endTimeMs = stopTs,
-                endEvent = CommuteLogEvent(getCurrentTimeStr(), "🛑 Stopped monitoring for both users")
+                endEvent = CommuteLogEvent(
+                    getCurrentTimeStr(),
+                    if (_uiState.value.userProfile.isPaired) {
+                        "🛑 Stopped monitoring for both users"
+                    } else {
+                        "🛑 Live movement tracking stopped"
+                    }
+                )
             )
             activeSelfTripId = null
         }
@@ -1034,6 +1242,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         _uiState.value = _uiState.value.copy(
             userProfile = updatedProfile,
             isMonitoringActive = false,
+            isSharingLocation = false,
             activeTrackerType = null,
             activeTrackerDestination = null,
             trackerStartPoint = null,
@@ -1353,7 +1562,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 speedKmh = speedKmh,
                 colorHex = profile.colorHex,
                 activityType = activity.name,
-                lastSeen = "Just now"
+                lastSeen = System.currentTimeMillis().toString()
             )
             repository.updateMyLocation(dto, force = force)
         }

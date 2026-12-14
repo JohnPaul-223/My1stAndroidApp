@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -22,7 +25,6 @@ import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Battery5Bar
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryFull
-import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.DirectionsCar
@@ -52,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,6 +64,10 @@ import com.example.familylocator.model.DriveEventType
 import com.example.familylocator.model.DriveSummary
 import com.example.familylocator.model.Member
 import com.example.familylocator.model.MemberActivityType
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 
 @Composable
 fun MemberBottomSheetContent(
@@ -68,14 +75,17 @@ fun MemberBottomSheetContent(
     selectedMember: Member?,
     isSharingLocation: Boolean,
     isPaired: Boolean = false,
+    partnerName: String? = null,
     partnerMovementLogs: List<com.example.familylocator.model.CommuteLogEvent> = emptyList(),
     onSharingChange: (Boolean) -> Unit,
     onSelectMember: (Member?) -> Unit,
-    onOpenHistory: () -> Unit = {},
+    onOpenHistory: (Member?) -> Unit = {},
     isExpanded: Boolean = false,
     onExpandedChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val connectedMembers = members.filterNot { it.isSelf }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -122,8 +132,11 @@ fun MemberBottomSheetContent(
             MemberDetailCard(
                 member = selectedMember,
                 partnerMovementLogs = if (!selectedMember.isSelf) partnerMovementLogs else emptyList(),
-                onOpenHistory = onOpenHistory,
-                onClose = { onSelectMember(null) }
+                onOpenHistory = { onOpenHistory(selectedMember) },
+                onClose = {
+                    onSelectMember(null)
+                    onExpandedChange(false)
+                }
             )
         } else if (!isExpanded) {
             Row(
@@ -135,15 +148,24 @@ fun MemberBottomSheetContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = selectedMember?.name ?: "${members.size} circle members",
+                        text = selectedMember?.name ?: when {
+                            connectedMembers.isNotEmpty() -> "${connectedMembers.size} connected"
+                            isPaired -> "Connecting to ${partnerName ?: "partner"}"
+                            else -> "No one connected"
+                        },
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleSmall
                     )
                     Text(
-                        text = selectedMember?.let { it.address.ifBlank { it.status } }
-                            ?: if (isSharingLocation) "Live location is on" else "Monitoring is paused",
+                        text = selectedMember?.let { "${it.address.ifBlank { it.status }} · ${it.lastSeen}" }
+                            ?: when {
+                                connectedMembers.isNotEmpty() && isSharingLocation -> "Live locations are updating · Tap to view"
+                                isPaired -> "Waiting for partner's first location"
+                                else -> "Pair with someone to see them on the map"
+                            },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
                 Switch(
@@ -236,7 +258,7 @@ fun MemberBottomSheetContent(
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
-                        onClick = onOpenHistory,
+                        onClick = { onOpenHistory(null) },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.height(30.dp)
                     ) {
@@ -250,7 +272,7 @@ fun MemberBottomSheetContent(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "${members.size} active",
+                        text = "${connectedMembers.size} connected",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -259,16 +281,32 @@ fun MemberBottomSheetContent(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Compact Member List for Maximum Map Focus
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.height(125.dp)
-            ) {
-                items(members, key = { it.id }) { member ->
-                    MemberRow(
-                        member = member,
-                        onClick = { onSelectMember(member) }
-                    )
+            // Keep the member list short so the map remains the main surface.
+            if (connectedMembers.isEmpty()) {
+                Text(
+                    text = if (isPaired) {
+                        "Connected to ${partnerName ?: "partner"} · Waiting for location"
+                    } else {
+                        "No connected people yet"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.heightIn(max = 78.dp)
+                ) {
+                    items(connectedMembers, key = { it.id }) { member ->
+                        MemberRow(
+                            member = member,
+                            onClick = {
+                                onSelectMember(member)
+                                onExpandedChange(true)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -364,6 +402,7 @@ fun MemberDetailCard(
     onOpenHistory: () -> Unit = {},
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
@@ -371,7 +410,12 @@ fun MemberDetailCard(
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier
+                .padding(16.dp)
+                .heightIn(max = 300.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
             // Header with Close
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -439,6 +483,12 @@ fun MemberDetailCard(
                     value = member.address
                 )
 
+                DetailItemRow(
+                    icon = Icons.Default.History,
+                    title = "Last updated",
+                    value = member.lastSeen
+                )
+
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Box(modifier = Modifier.weight(1f)) {
                         DetailItemRow(
@@ -489,7 +539,17 @@ fun MemberDetailCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { /* Directions */ },
+                    onClick = {
+                        val navigationIntent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("google.navigation:q=${member.lat},${member.lon}")
+                        )
+                        try {
+                            context.startActivity(navigationIntent)
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, "No navigation app is available", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
@@ -501,20 +561,6 @@ fun MemberDetailCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Directions", fontSize = 12.sp)
-                }
-
-                OutlinedButton(
-                    onClick = { /* Call */ },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Call,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Call", fontSize = 12.sp)
                 }
 
                 OutlinedButton(

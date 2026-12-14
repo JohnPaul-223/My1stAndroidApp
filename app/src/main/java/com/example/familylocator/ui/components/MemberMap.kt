@@ -21,6 +21,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.example.familylocator.model.GeoPoint
 import com.example.familylocator.model.Member
 import com.example.familylocator.model.TripHistoryEntry
+import com.example.familylocator.model.TrackerType
 import org.maplibre.android.MapLibre
 import org.maplibre.android.annotations.IconFactory
 import org.maplibre.android.annotations.MarkerOptions
@@ -206,16 +207,23 @@ private fun updateMapMarkersAndCamera(
             }
         }
         if (traveledPoints.size >= 2) {
+            val traveledRoute = traveledPoints.map { LatLng(it.lat, it.lon) }
             maplibreMap.addPolyline(
                 PolylineOptions()
-                    .addAll(traveledPoints.map { LatLng(it.lat, it.lon) })
+                    .addAll(traveledRoute)
+                    .color(0xFFFFFFFF.toInt())
+                    .width(12f)
+            )
+            maplibreMap.addPolyline(
+                PolylineOptions()
+                    .addAll(traveledRoute)
                     .color(member.color.toArgb())
-                    .width(8f)
+                    .width(7f)
             )
         }
 
         // Draw Start & Destination pins during active Going Home / Going Out tracking
-        if (member.activeTrackerType != null) {
+        if (member.activeTrackerType != null && member.activeTrackerType != TrackerType.LIVE_MOVEMENT) {
             member.startPoint?.let { start ->
                 val startPos = LatLng(start.lat, start.lon)
                 boundsBuilder.include(startPos)
@@ -265,6 +273,13 @@ private fun updateMapMarkersAndCamera(
             }
         }
 
+        if (selectedMember != null) {
+            maplibreMap.animateCamera(
+                CameraUpdateFactory.newLatLngZoom(LatLng(selectedMember.lat, selectedMember.lon), 15.5)
+            )
+            return
+        }
+
         val activeRoute = members.firstOrNull { it.activeTrackerType != null }
             ?.plannedRoutePoints
             .orEmpty()
@@ -278,11 +293,7 @@ private fun updateMapMarkersAndCamera(
             }
         }
 
-        if (selectedMember != null) {
-            maplibreMap.animateCamera(
-                CameraUpdateFactory.newLatLngZoom(LatLng(selectedMember.lat, selectedMember.lon), 15.5)
-            )
-        } else if (members.size == 1 && boundsPointCount == 1) {
+        if (members.size == 1 && boundsPointCount == 1) {
             maplibreMap.animateCamera(
                 CameraUpdateFactory.newLatLngZoom(LatLng(members[0].lat, members[0].lon), 15.0)
             )

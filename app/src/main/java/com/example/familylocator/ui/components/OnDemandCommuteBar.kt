@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ShareLocation
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.Button
@@ -27,7 +26,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -50,7 +48,6 @@ fun OnDemandCommuteBar(
     onStartGoingOut: () -> Unit,
     onStopMonitorBoth: () -> Unit,
     onViewPartnerOnMap: (Member) -> Unit,
-    onOpenPairing: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isPaired = userProfile.isPaired
@@ -60,70 +57,8 @@ fun OnDemandCommuteBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp)
     ) {
-        // Partner Live Movement Monitor Banner (when connected partner starts Going Home or Going Out)
-        if (isPaired && partnerMember != null && partnerTrackingType != null) {
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp)
-                    .clickable { onViewPartnerOnMap(partnerMember) }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(partnerMember.color),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = partnerMember.avatarInitials,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${partnerTrackingType.icon} $partnerName is ${partnerTrackingType.label}",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp,
-                            color = Color(0xFF0D47A1)
-                        )
-                        Text(
-                            text = "${partnerMember.status} • ${partnerMember.address}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF1565C0),
-                            maxLines = 1
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Button(
-                        onClick = onStopMonitorBoth,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Text("Stop Both", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-
         // Main Movement Tracker Card
         Card(
             shape = RoundedCornerShape(20.dp),
@@ -133,7 +68,7 @@ fun OnDemandCommuteBar(
             ),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -171,43 +106,24 @@ fun OnDemandCommuteBar(
                             )
                             Text(
                                 text = when {
-                                    !isPaired -> "Tap QR to share location with another user"
-                                    !isSharingLocation -> "Monitoring paused • Tap tracker or toggle to resume"
-                                    else -> "Connected with $partnerName"
+                                    !isPaired -> "Pair from the QR button above"
+                                    partnerTrackingType != null && partnerTrackingType != com.example.familylocator.model.TrackerType.LIVE_MOVEMENT ->
+                                        "$partnerName · ${partnerTrackingType.label}"
+                                    !isSharingLocation -> "Connected to $partnerName · Sharing paused"
+                                    partnerMember == null -> "Connected to $partnerName · Waiting for location"
+                                    else -> "$partnerName · Live location on"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
+                                maxLines = 1,
+                                modifier = Modifier.clickable(enabled = partnerMember != null) {
+                                    partnerMember?.let(onViewPartnerOnMap)
+                                }
                             )
                         }
                     }
 
-                    if (!isPaired) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.clickable { onOpenPairing() }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.QrCodeScanner,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "QR Pair",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    } else if (isSharingLocation || isMonitoringActive) {
+                    if (isPaired && (isSharingLocation || isMonitoringActive)) {
                         OutlinedButton(
                             onClick = onStopMonitorBoth,
                             shape = RoundedCornerShape(10.dp),
@@ -230,7 +146,7 @@ fun OnDemandCommuteBar(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(7.dp))
 
                 // Two Tracker Buttons: Going Home & Going Out
                 Row(
@@ -241,7 +157,7 @@ fun OnDemandCommuteBar(
                         onClick = onStartGoingHome,
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp),
+                            .height(40.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
@@ -252,7 +168,7 @@ fun OnDemandCommuteBar(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Going Home",
+                            text = "Home",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
                         )
@@ -262,7 +178,7 @@ fun OnDemandCommuteBar(
                         onClick = onStartGoingOut,
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp),
+                            .height(40.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00796B))
                     ) {

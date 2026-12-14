@@ -49,7 +49,7 @@ class LocationRepository {
         val now = System.currentTimeMillis()
         val distMoved = calculateDistanceMeters(lastPublishedLat, lastPublishedLon, memberLocation.lat, memberLocation.lon)
 
-        // Threshold check: write to DB if moved > 5 meters, or 8 sec elapsed, or forced
+        // Publish a heartbeat after 8 seconds even while stationary so the last-seen status stays fresh.
         if (!force && distMoved < 5.0 && (now - lastPublishedTime) < 8000L) {
             return
         }
@@ -64,6 +64,31 @@ class LocationRepository {
         } catch (e: Exception) {
             e.printStackTrace()
         }
+    }
+
+    /**
+     * LocationForegroundService updates coordinates in the background. Preserve the status metadata
+     * published by TrackerViewModel because it carries the active trip ID, destination and stop state.
+     */
+    suspend fun updateLocationHeartbeat(memberLocation: MemberLocationDto) {
+        if (!SupabaseClientProvider.isConfigured()) return
+
+        val currentStatus = try {
+            SupabaseClientProvider.client.postgrest["member_locations"]
+                .select {
+                    filter {
+                        eq("user_id", memberLocation.userId)
+                    }
+                }
+                .decodeList<MemberLocationDto>()
+                .firstOrNull()
+                ?.status
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        } ?: return
+
+        updateMyLocation(memberLocation.copy(status = currentStatus))
     }
 
     private fun calculateDistanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -146,7 +171,7 @@ fun MemberLocationDto.toDomainModel(): Member {
         avatarInitials = avatarInitials,
         status = parsed.displayStatus,
         address = address,
-        lastSeen = lastSeen,
+        lastSeen = formatLastSeen(lastSeen),
         battery = battery,
         isCharging = isCharging,
         lat = lat,
@@ -165,4 +190,15 @@ fun MemberLocationDto.toDomainModel(): Member {
         finishedTripEndTimeMs = parsed.finishedTripEndTimeMs,
         finishedTripDistanceKm = parsed.finishedTripDistanceKm
     )
+}
+
+private fun formatLastSeen(rawValue: String): String {
+    val timestamp = rawValue.toLongOrNull() ?: return rawValue
+    val elapsedSeconds = ((System.currentTimeMillis() - timestamp) / 1_000L).coerceAtLeast(0L)
+    return when {
+        elapsedSeconds < 60L -> "Just now"
+        elapsedSeconds < 3_600L -> "${elapsedSeconds / 60L}m ago"
+        elapsedSeconds < 86_400L -> "${elapsedSeconds / 3_600L}h ago"
+        else -> "${elapsedSeconds / 86_400L}d ago"
+    }
 }
