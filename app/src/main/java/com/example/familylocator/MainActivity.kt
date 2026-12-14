@@ -403,7 +403,8 @@ fun FamilyTrackerScreen(
                     trips = uiState.tripHistory,
                     myUserId = uiState.userProfile.id,
                     onDismiss = { viewModel.dismissHistoryDialog() },
-                    onViewTripOnMap = { trip -> viewModel.viewHistoryTripOnMap(trip) }
+                    onViewTripOnMap = { trip -> viewModel.viewHistoryTripOnMap(trip) },
+                    onDeleteTrip = { trip -> viewModel.deleteHistoryEntry(trip.id) }
                 )
             }
 

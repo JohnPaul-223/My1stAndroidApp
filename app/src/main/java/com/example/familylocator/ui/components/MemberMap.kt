@@ -131,12 +131,7 @@ private fun updateMapMarkersAndCamera(
     if (selectedHistoryTrip != null) {
         val tripPoints = selectedHistoryTrip.routePoints
         if (tripPoints.size >= 2) {
-            maplibreMap.addPolyline(
-                PolylineOptions()
-                    .addAll(tripPoints.map { LatLng(it.lat, it.lon) })
-                    .color(0xFF1976D2.toInt())
-                    .width(7f)
-            )
+            drawHighlightedRoute(maplibreMap, tripPoints)
             tripPoints.forEach {
                 boundsBuilder.include(LatLng(it.lat, it.lon))
                 boundsPointCount++
@@ -190,12 +185,7 @@ private fun updateMapMarkersAndCamera(
 
         // Draw planned route line from start to destination (Start -> Destination)
         if (member.plannedRoutePoints.size >= 2) {
-            maplibreMap.addPolyline(
-                PolylineOptions()
-                    .addAll(member.plannedRoutePoints.map { LatLng(it.lat, it.lon) })
-                    .color(0x881976D2.toInt())
-                    .width(5f)
-            )
+            drawHighlightedRoute(maplibreMap, member.plannedRoutePoints)
             member.plannedRoutePoints.forEach { pt ->
                 boundsBuilder.include(LatLng(pt.lat, pt.lon))
                 boundsPointCount++
@@ -255,12 +245,7 @@ private fun updateMapMarkersAndCamera(
 
     val driveSummary = selectedMember?.driveSummary
     if (driveSummary != null && driveSummary.routePoints.isNotEmpty()) {
-        maplibreMap.addPolyline(
-            PolylineOptions()
-                .addAll(driveSummary.routePoints.map { LatLng(it.lat, it.lon) })
-                .color(0xFF2196F3.toInt())
-                .width(5f)
-        )
+        drawHighlightedRoute(maplibreMap, driveSummary.routePoints)
     }
 
     maplibreMap.setOnMarkerClickListener { marker ->
@@ -275,6 +260,19 @@ private fun updateMapMarkersAndCamera(
         if (selectedHistoryTrip != null && boundsPointCount >= 2) {
             try {
                 maplibreMap.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 140))
+                return
+            } catch (_: Exception) {
+            }
+        }
+
+        val activeRoute = members.firstOrNull { it.activeTrackerType != null }
+            ?.plannedRoutePoints
+            .orEmpty()
+        if (activeRoute.size >= 2) {
+            try {
+                maplibreMap.animateCamera(
+                    CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 120)
+                )
                 return
             } catch (_: Exception) {
             }
@@ -302,6 +300,22 @@ private fun updateMapMarkersAndCamera(
             }
         }
     }
+}
+
+private fun drawHighlightedRoute(maplibreMap: MapLibreMap, points: List<GeoPoint>) {
+    val route = points.map { LatLng(it.lat, it.lon) }
+    maplibreMap.addPolyline(
+        PolylineOptions()
+            .addAll(route)
+            .color(0xFFFFFFFF.toInt())
+            .width(13f)
+    )
+    maplibreMap.addPolyline(
+        PolylineOptions()
+            .addAll(route)
+            .color(0xFF005BFF.toInt())
+            .width(8f)
+    )
 }
 
 private fun createEndpointPinBitmap(context: Context, label: String, bgColor: Int): Bitmap {

@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material3.Button
@@ -55,7 +56,8 @@ fun TripHistoryDialog(
     trips: List<TripHistoryEntry>,
     myUserId: String,
     onDismiss: () -> Unit,
-    onViewTripOnMap: (TripHistoryEntry) -> Unit
+    onViewTripOnMap: (TripHistoryEntry) -> Unit,
+    onDeleteTrip: (TripHistoryEntry) -> Unit
 ) {
     var filterTab by remember { mutableIntStateOf(0) } // 0 = Both Users, 1 = Mine, 2 = Partner
 
@@ -170,7 +172,8 @@ fun TripHistoryDialog(
                         items(filteredTrips, key = { it.id }) { trip ->
                             TripHistoryCard(
                                 trip = trip,
-                                onViewMap = { onViewTripOnMap(trip) }
+                                onViewMap = { onViewTripOnMap(trip) },
+                                onDelete = { onDeleteTrip(trip) }
                             )
                         }
                     }
@@ -192,7 +195,8 @@ fun TripHistoryDialog(
 @Composable
 private fun TripHistoryCard(
     trip: TripHistoryEntry,
-    onViewMap: () -> Unit
+    onViewMap: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val timeFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
     val endFmt = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
@@ -238,6 +242,14 @@ private fun TripHistoryCard(
                         fontWeight = FontWeight.Bold,
                         fontSize = 10.sp,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Delete trip history",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

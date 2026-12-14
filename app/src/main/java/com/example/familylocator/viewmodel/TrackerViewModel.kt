@@ -374,7 +374,8 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 val speedAvg = if (speedKmh > 4) speedKmh else 20
                 val etaMin = ((distKm / speedAvg) * 60).toInt().coerceAtLeast(1)
 
-                if (distMeters < 80.0 && location.accuracy < 40f) {
+                val arrivalRadiusMeters = maxOf(100.0, location.accuracy.toDouble() * 1.5)
+                if (location.accuracy <= 75f && distMeters <= arrivalRadiusMeters) {
                     finishCommute()
                 } else {
                     _uiState.value = _uiState.value.copy(
@@ -661,6 +662,20 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissHistoryDialog() {
         _uiState.value = _uiState.value.copy(showHistoryDialog = false)
+    }
+
+    fun deleteHistoryEntry(tripId: String) {
+        val state = _uiState.value
+        val updatedHistory = state.tripHistory.filterNot { it.id == tripId }
+        if (updatedHistory.size == state.tripHistory.size) return
+
+        prefs.saveTripHistory(updatedHistory)
+        val deletedSelectedTrip = state.selectedHistoryTrip?.id == tripId
+        _uiState.value = state.copy(
+            tripHistory = updatedHistory,
+            selectedHistoryTrip = if (deletedSelectedTrip) null else state.selectedHistoryTrip,
+            cameraFocusNonce = if (deletedSelectedTrip) state.cameraFocusNonce + 1 else state.cameraFocusNonce
+        )
     }
 
     fun viewHistoryTripOnMap(trip: TripHistoryEntry) {
@@ -1025,7 +1040,8 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             trackerDestinationPoint = null,
             selfPlannedRoutePoints = emptyList(),
             commuteMode = CommuteMode.ARRIVED,
-            commuteLogs = listOf(arrivalLog) + _uiState.value.commuteLogs
+            commuteLogs = listOf(arrivalLog) + _uiState.value.commuteLogs,
+            partnerAlertMessage = "✅ Arrived at $destName. Movement tracker stopped."
         )
         refreshSelfMemberInList()
         val doneStatus = TrackerStatusCodec.encodeTripFinished(
