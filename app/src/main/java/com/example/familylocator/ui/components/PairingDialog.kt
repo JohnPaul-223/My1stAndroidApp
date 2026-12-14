@@ -36,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +76,7 @@ fun PairingDialog(
     onUnpair: () -> Unit
 ) {
     val context = LocalContext.current
+    val isPairingPending = !userProfile.isPaired && !userProfile.partnerName.isNullOrBlank()
     var inputCode by remember { mutableStateOf("") }
     val scrollState = rememberScrollState()
 
@@ -144,7 +146,11 @@ fun PairingDialog(
         },
         title = {
             Text(
-                text = if (userProfile.isPaired) "Connection" else "Pair & Share Location",
+                text = when {
+                    userProfile.isPaired -> "Connection"
+                    isPairingPending -> "Connecting"
+                    else -> "Pair & Share Location"
+                },
                 textAlign = TextAlign.Center,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleLarge
@@ -156,10 +162,13 @@ fun PairingDialog(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = if (userProfile.isPaired) {
-                        "You and ${userProfile.partnerName ?: "your partner"} are connected. Open their member card below the map to view their live location and history."
-                    } else {
-                        "One person shares their QR code. The other scans it. Both apps then connect and share live locations."
+                    text = when {
+                        userProfile.isPaired ->
+                            "You and ${userProfile.partnerName ?: "your partner"} are connected. Tap their member card below the map to see live location and route history."
+                        isPairingPending ->
+                            "Request sent to ${userProfile.partnerName}. Waiting for the other phone to confirm the connection."
+                        else ->
+                            "Share your QR code or scan the other person's code. Once both phones see each other, live sharing starts."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
@@ -168,7 +177,7 @@ fun PairingDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                if (!userProfile.isPaired) {
+                if (!userProfile.isPaired && !isPairingPending) {
                     // Real Scannable QR Code Card
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -321,6 +330,36 @@ fun PairingDialog(
                                 ) {
                                     Text("Unlink", fontSize = 11.sp, color = Color(0xFFC62828))
                                 }
+                            }
+                        }
+                    }
+                } else if (isPairingPending) {
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Waiting for ${userProfile.partnerName}",
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Keep both phones online. This screen will close when the other phone confirms.",
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(onClick = onUnpair) {
+                                Text("Cancel request")
                             }
                         }
                     }

@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class MemberLocationDto(
     @SerialName("user_id") val userId: String,
+    @SerialName("auth_uid") val authUid: String? = null,
     @SerialName("circle_id") val circleId: String? = null,
     @SerialName("name") val name: String,
     @SerialName("avatar_initials") val avatarInitials: String,

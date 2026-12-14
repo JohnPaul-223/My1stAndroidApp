@@ -1,8 +1,12 @@
 package com.example.familylocator.data.repository
 
+import android.util.Log
 import androidx.compose.ui.graphics.Color
 import com.example.familylocator.data.remote.SupabaseClientProvider
 import com.example.familylocator.data.remote.dto.MemberLocationDto
+import io.github.jan.supabase.auth.auth
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import com.example.familylocator.location.DeviceLocationManager
 import com.example.familylocator.model.Member
 import com.example.familylocator.model.MemberActivityType
@@ -13,14 +17,104 @@ import io.github.jan.supabase.realtime.channel
 import io.github.jan.supabase.realtime.postgresChangeFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+data class LocationSyncIssue(
+    val operation: String,
+    val message: String
+)
+
 class LocationRepository {
 
+    private val _syncIssue = MutableStateFlow<LocationSyncIssue?>(null)
+    val syncIssue: StateFlow<LocationSyncIssue?> = _syncIssue.asStateFlow()
+    private var lastReportedIssueMessage: String? = null
+    private var lastReportedIssueTimeMs: Long = 0L
+
+    private fun reportSyncIssue(operation: String, error: Exception? = null) {
+        val details = error?.message.orEmpty().lowercase()
+        val isPermissionFailure = listOf(
+            "401", "403", "42501", "row-level security", "permission denied", "not authorized"
+        ).any(details::contains)
+        val isMissingTable = listOf("42p01", "does not exist", "404").any(details::contains)
+        val message = when {
+            !SupabaseClientProvider.isConfigured() ->
+                "Location sharing is not configured. Check the app's Supabase settings."
+            isPermissionFailure ->
+                "The location server rejected the $operation. Sign in and run supabase_email_auth_pairing.sql in this Supabase project to configure circle access."
+            isMissingTable ->
+                "The Supabase member_locations table could not be found. Check the backend table setup."
+            operation == "publish" ->
+                "Couldn't send your location to the location server. Check internet and server availability."
+            else ->
+                "Couldn't load shared locations from the location server. Check internet and server availability."
+        }
+
+        val now = System.currentTimeMillis()
+        if (message == lastReportedIssueMessage && now - lastReportedIssueTimeMs < 30_000L) return
+        lastReportedIssueMessage = message
+        lastReportedIssueTimeMs = now
+        _syncIssue.value = LocationSyncIssue(operation, message)
+        if (error != null) {
+            Log.e("LocationRepository", "${operation} failed (${error.javaClass.simpleName}): ${error.message}")
+        } else {
+            Log.e("LocationRepository", message)
+        }
+    }
+
+    private fun clearSyncIssue(operation: String) {
+        if (_syncIssue.value?.operation == operation) {
+            _syncIssue.value = null
+        }
+    }
+
+    private fun currentAuthUid(): String? =
+        SupabaseClientProvider.client.auth.currentUserOrNull()?.id
+
+    suspend fun registerPairingCode(pairingCode: String, appUserId: String, displayName: String) {
+        val client = SupabaseClientProvider.client
+        check(currentAuthUid() != null) { "Sign in before registering your pairing code." }
+        client.postgrest.rpc(
+            "register_pairing_code",
+            buildJsonObject {
+                put("p_pairing_code", pairingCode)
+                put("p_app_user_id", appUserId)
+                put("p_display_name", displayName)
+            }
+        )
+    }
+
+    suspend fun joinPairingCode(pairingCode: String, appUserId: String, displayName: String) {
+        val client = SupabaseClientProvider.client
+        check(currentAuthUid() != null) { "Sign in before connecting to another user." }
+        client.postgrest.rpc(
+            "join_pairing_code",
+            buildJsonObject {
+                put("p_pairing_code", pairingCode)
+                put("p_app_user_id", appUserId)
+                put("p_display_name", displayName)
+            }
+        )
+    }
+
+    suspend fun leavePairing(circleId: String) {
+        val client = SupabaseClientProvider.client
+        check(currentAuthUid() != null) { "Sign in before disconnecting." }
+        client.postgrest.rpc(
+            "leave_pairing",
+            buildJsonObject { put("p_circle_id", circleId) }
+        )
+    }
+
     suspend fun getCircleMembers(circleId: String): List<Member> {
-        if (!SupabaseClientProvider.isConfigured() || circleId.isBlank()) {
+        if (circleId.isBlank()) return emptyList()
+        if (!SupabaseClientProvider.isConfigured()) {
+            reportSyncIssue("read")
             return emptyList()
         }
 
@@ -32,9 +126,10 @@ class LocationRepository {
                     }
                 }.decodeList<MemberLocationDto>()
 
+            clearSyncIssue("read")
             response.map { it.toDomainModel() }
         } catch (e: Exception) {
-            e.printStackTrace()
+            reportSyncIssue("read", e)
             emptyList()
         }
     }
@@ -44,10 +139,20 @@ class LocationRepository {
     private var lastPublishedTime: Long = 0L
 
     suspend fun updateMyLocation(memberLocation: MemberLocationDto, force: Boolean = false) {
-        if (!SupabaseClientProvider.isConfigured()) return
+        if (!SupabaseClientProvider.isConfigured()) {
+            reportSyncIssue("publish")
+            return
+        }
+
+        val authUid = currentAuthUid()
+        if (authUid.isNullOrBlank()) {
+            reportSyncIssue("publish", IllegalStateException("No signed-in Supabase user"))
+            return
+        }
+        val authenticatedLocation = memberLocation.copy(authUid = authUid)
 
         val now = System.currentTimeMillis()
-        val distMoved = calculateDistanceMeters(lastPublishedLat, lastPublishedLon, memberLocation.lat, memberLocation.lon)
+        val distMoved = calculateDistanceMeters(lastPublishedLat, lastPublishedLon, authenticatedLocation.lat, authenticatedLocation.lon)
 
         // Publish a heartbeat after 8 seconds even while stationary so the last-seen status stays fresh.
         if (!force && distMoved < 5.0 && (now - lastPublishedTime) < 8000L) {
@@ -60,9 +165,10 @@ class LocationRepository {
 
         try {
             SupabaseClientProvider.client.postgrest["member_locations"]
-                .upsert(memberLocation)
+                .upsert(authenticatedLocation)
+            clearSyncIssue("publish")
         } catch (e: Exception) {
-            e.printStackTrace()
+            reportSyncIssue("publish", e)
         }
     }
 
@@ -71,7 +177,15 @@ class LocationRepository {
      * published by TrackerViewModel because it carries the active trip ID, destination and stop state.
      */
     suspend fun updateLocationHeartbeat(memberLocation: MemberLocationDto) {
-        if (!SupabaseClientProvider.isConfigured()) return
+        if (!SupabaseClientProvider.isConfigured()) {
+            reportSyncIssue("publish")
+            return
+        }
+        val authUid = currentAuthUid()
+        if (authUid.isNullOrBlank()) {
+            reportSyncIssue("publish", IllegalStateException("No signed-in Supabase user"))
+            return
+        }
 
         val currentStatus = try {
             SupabaseClientProvider.client.postgrest["member_locations"]
@@ -81,14 +195,15 @@ class LocationRepository {
                     }
                 }
                 .decodeList<MemberLocationDto>()
+                .also { clearSyncIssue("read") }
                 .firstOrNull()
                 ?.status
         } catch (e: Exception) {
-            e.printStackTrace()
+            reportSyncIssue("read", e)
             null
         } ?: return
 
-        updateMyLocation(memberLocation.copy(status = currentStatus))
+        updateMyLocation(memberLocation.copy(status = currentStatus, authUid = authUid))
     }
 
     private fun calculateDistanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {

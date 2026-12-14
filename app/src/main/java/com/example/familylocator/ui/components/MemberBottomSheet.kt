@@ -93,14 +93,14 @@ fun MemberBottomSheetContent(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
             )
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         // Drag Handle
         Box(
             modifier = Modifier
                 .align(Alignment.CenterHorizontally)
-                .width(64.dp)
-                .height(28.dp)
+                .width(52.dp)
+                .height(24.dp)
                 .pointerInput(isExpanded) {
                     var dragDistance = 0f
                     detectVerticalDragGestures(
@@ -125,7 +125,7 @@ fun MemberBottomSheetContent(
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         if (selectedMember != null && isExpanded) {
             // Selected Member Detailed View
@@ -150,7 +150,8 @@ fun MemberBottomSheetContent(
                     Text(
                         text = selectedMember?.name ?: when {
                             connectedMembers.isNotEmpty() -> "${connectedMembers.size} connected"
-                            isPaired -> "Connecting to ${partnerName ?: "partner"}"
+                            !partnerName.isNullOrBlank() && !isPaired -> "Connecting to $partnerName"
+                            isPaired -> "Connected to ${partnerName ?: "partner"}"
                             else -> "No one connected"
                         },
                         fontWeight = FontWeight.Bold,
@@ -160,7 +161,8 @@ fun MemberBottomSheetContent(
                         text = selectedMember?.let { "${it.address.ifBlank { it.status }} · ${it.lastSeen}" }
                             ?: when {
                                 connectedMembers.isNotEmpty() && isSharingLocation -> "Live locations are updating · Tap to view"
-                                isPaired -> "Waiting for partner's first location"
+                                !partnerName.isNullOrBlank() && !isPaired -> "Waiting for partner confirmation"
+                                isPaired -> "Connected · Waiting for first location"
                                 else -> "Pair with someone to see them on the map"
                             },
                         style = MaterialTheme.typography.bodySmall,
@@ -260,7 +262,7 @@ fun MemberBottomSheetContent(
                     OutlinedButton(
                         onClick = { onOpenHistory(null) },
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.height(30.dp)
+                        modifier = Modifier.height(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.History,
@@ -268,7 +270,7 @@ fun MemberBottomSheetContent(
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("History", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("History", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -284,10 +286,10 @@ fun MemberBottomSheetContent(
             // Keep the member list short so the map remains the main surface.
             if (connectedMembers.isEmpty()) {
                 Text(
-                    text = if (isPaired) {
-                        "Connected to ${partnerName ?: "partner"} · Waiting for location"
-                    } else {
-                        "No connected people yet"
+                    text = when {
+                        isPaired -> "Connected to ${partnerName ?: "partner"} · Waiting for location"
+                        !partnerName.isNullOrBlank() -> "Connecting to $partnerName · Waiting for confirmation"
+                        else -> "No connected people yet"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -412,7 +414,7 @@ fun MemberDetailCard(
     ) {
         Column(
             modifier = Modifier
-                .padding(16.dp)
+                .padding(14.dp)
                 .heightIn(max = 300.dp)
                 .verticalScroll(rememberScrollState())
         ) {
@@ -425,7 +427,7 @@ fun MemberDetailCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(52.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(member.color),
                         contentAlignment = Alignment.Center

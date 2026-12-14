@@ -6,7 +6,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.familylocator.data.local.UserPreferences
 import com.example.familylocator.data.remote.dto.MemberLocationDto
+import com.example.familylocator.data.remote.SupabaseClientProvider
 import com.example.familylocator.data.repository.LocationRepository
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.auth.providers.builtin.Email
+import io.github.jan.supabase.auth.status.SessionStatus
 import com.example.familylocator.location.DeviceLocationManager
 import com.example.familylocator.model.CommuteLogEvent
 import com.example.familylocator.model.CommuteMode
@@ -27,6 +31,7 @@ import com.example.familylocator.utils.BatteryUtils
 import com.example.familylocator.utils.QrCodeGenerator
 import com.example.familylocator.utils.RouteHelper
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +46,12 @@ val StyleBright = "https://tiles.openfreemap.org/styles/bright"
 private const val MAX_MOVEMENT_TRACE_POINTS = 1_200
 
 data class TrackerUiState(
+    val authChecking: Boolean = true,
+    val isAuthenticated: Boolean = false,
+    val authSubmitting: Boolean = false,
+    val authenticatedEmail: String? = null,
+    val authErrorMessage: String? = null,
+    val authInfoMessage: String? = null,
     val hasCompletedOnboarding: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val hasGpsFix: Boolean = false,
@@ -107,6 +118,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
     private var gpsTrackingJob: Job? = null
     private var partnerRealtimeJob: Job? = null
+    private var pairingTimeoutJob: Job? = null
     private var lastGeocodeTimeMs: Long = 0L
     private var lastGeocodedLat: Double = 0.0
     private var lastGeocodedLon: Double = 0.0
@@ -116,6 +128,9 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     private var lastPartnerActivity: MemberActivityType? = null
     private var lastPartnerRouteKey: String? = null
     private var lastPartnerFinishedKey: String? = null
+    private var authenticatedUid: String? = null
+    private var remoteSetupUid: String? = null
+    private var remoteSetupInFlightUid: String? = null
 
     init {
         val loadedProfile = prefs.loadUserProfile()
@@ -189,12 +204,23 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             commuteMode = if (restoredActiveTrip?.trackerType == TrackerType.GOING_HOME ||
                 restoredActiveTrip?.trackerType == TrackerType.GOING_OUT
             ) CommuteMode.TRACKING else CommuteMode.HOME,
-            currentCircleName = if (initialProfile.isPaired) {
-                "Paired: ${initialProfile.partnerName ?: "Partner"}"
-            } else {
-                "My Live Map"
+            currentCircleName = when {
+                initialProfile.isPaired -> "Connected: ${initialProfile.partnerName ?: "Partner"}"
+                !initialProfile.partnerId.isNullOrBlank() -> "Connecting to ${initialProfile.partnerName ?: "partner"}"
+                else -> "My Live Map"
             }
         )
+
+        viewModelScope.launch {
+            repository.syncIssue.collect { issue ->
+                if (issue != null) {
+                    val state = _uiState.value
+                    if (state.showPairingDialog || !state.userProfile.partnerName.isNullOrBlank()) {
+                        _uiState.value = state.copy(pairingErrorMessage = issue.message)
+                    }
+                }
+            }
+        }
 
         restoredActiveTrip?.let {
             activeSelfTripId = it.id
@@ -204,10 +230,145 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             beginLiveMovementSession()
         }
 
-        if (hasPermission) {
+        viewModelScope.launch {
+            SupabaseClientProvider.client.auth.sessionStatus.collect { status ->
+                when (status) {
+                    SessionStatus.Initializing -> {
+                        _uiState.value = _uiState.value.copy(authChecking = true)
+                    }
+                    is SessionStatus.Authenticated -> {
+                        val user = status.session.user
+                        onAuthenticated(user?.id.orEmpty(), user?.email)
+                    }
+                    is SessionStatus.NotAuthenticated -> {
+                        authenticatedUid = null
+                        remoteSetupUid = null
+                        remoteSetupInFlightUid = null
+                        gpsTrackingJob?.cancel()
+                        partnerRealtimeJob?.cancel()
+                        _uiState.value = _uiState.value.copy(
+                            authChecking = false,
+                            isAuthenticated = false,
+                            authSubmitting = false,
+                            authenticatedEmail = null
+                        )
+                    }
+                    is SessionStatus.RefreshFailure -> {
+                        authenticatedUid = null
+                        remoteSetupUid = null
+                        remoteSetupInFlightUid = null
+                        gpsTrackingJob?.cancel()
+                        partnerRealtimeJob?.cancel()
+                        _uiState.value = _uiState.value.copy(
+                            authChecking = false,
+                            isAuthenticated = false,
+                            authSubmitting = false,
+                            authenticatedEmail = null,
+                            authErrorMessage = "Your sign-in session expired. Please sign in again."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun authenticate(email: String, password: String, createAccount: Boolean) {
+        val cleanEmail = email.trim()
+        _uiState.value = _uiState.value.copy(
+            authSubmitting = true,
+            authErrorMessage = null,
+            authInfoMessage = null
+        )
+        viewModelScope.launch {
+            try {
+                val auth = SupabaseClientProvider.client.auth
+                if (createAccount) {
+                    auth.signUpWith(Email) {
+                        this.email = cleanEmail
+                        this.password = password
+                    }
+                    if (auth.currentUserOrNull() == null) {
+                        _uiState.value = _uiState.value.copy(
+                            authSubmitting = false,
+                            authInfoMessage = "Check your email for the confirmation link, then return here and sign in."
+                        )
+                    }
+                } else {
+                    auth.signInWith(Email) {
+                        this.email = cleanEmail
+                        this.password = password
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    authSubmitting = false,
+                    authErrorMessage = e.message?.take(240) ?: "Authentication failed. Check your email, password, and internet connection."
+                )
+            }
+        }
+    }
+
+    private fun onAuthenticated(uid: String, email: String?) {
+        if (uid.isBlank()) return
+        val isNewUser = authenticatedUid != uid
+        authenticatedUid = uid
+        val currentProfile = _uiState.value.userProfile
+        val updatedProfile = if (!email.isNullOrBlank() && currentProfile.email != email) {
+            currentProfile.copy(email = email).also(prefs::saveUserProfile)
+        } else {
+            currentProfile
+        }
+        _uiState.value = _uiState.value.copy(
+            authChecking = false,
+            isAuthenticated = true,
+            authSubmitting = false,
+            authenticatedEmail = email,
+            authErrorMessage = null,
+            authInfoMessage = null,
+            userProfile = updatedProfile
+        )
+        if (isNewUser && _uiState.value.hasLocationPermission) {
             startLocationTracking()
         }
-        observePairChannel(initialProfile.pairChannelId)
+        configureAuthenticatedProfile()
+    }
+
+    private fun configureAuthenticatedProfile() {
+        val state = _uiState.value
+        val uid = authenticatedUid ?: return
+        if (!state.isAuthenticated || !state.hasCompletedOnboarding ||
+            remoteSetupUid == uid || remoteSetupInFlightUid == uid
+        ) return
+
+        remoteSetupInFlightUid = uid
+        viewModelScope.launch {
+            try {
+                val profile = _uiState.value.userProfile
+                repository.registerPairingCode(profile.pairingCode, profile.id, profile.name.ifBlank { "SafePath User" })
+
+                val channelCode = profile.pairChannelId.removePrefix("pair_")
+                if ((!profile.partnerId.isNullOrBlank() || profile.isPaired) &&
+                    !channelCode.equals(profile.pairingCode, ignoreCase = true)
+                ) {
+                    repository.joinPairingCode(channelCode, profile.id, profile.name.ifBlank { "SafePath User" })
+                }
+
+                remoteSetupUid = uid
+                if (_uiState.value.pairingErrorMessage?.startsWith("Secure location setup failed.") == true) {
+                    _uiState.value = _uiState.value.copy(pairingErrorMessage = null)
+                }
+                if (_uiState.value.hasLocationPermission) startLocationTracking()
+                observePairChannel(_uiState.value.userProfile.pairChannelId)
+                if (_uiState.value.isMonitoringActive) beginLiveMovementSession()
+                publishSelfToRemote(force = true)
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    pairingErrorMessage = "Secure location setup failed. Run the latest supabase_email_auth_pairing.sql in this project's SQL Editor, then close and reopen Pair & Share."
+                )
+            } finally {
+                if (remoteSetupInFlightUid == uid) remoteSetupInFlightUid = null
+            }
+        }
     }
 
     fun refreshLocationPermissionState() {
@@ -289,10 +450,13 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             )
         }
 
-        publishSelfToRemote(force = true)
+        if (_uiState.value.isAuthenticated) {
+            configureAuthenticatedProfile()
+        }
     }
 
     fun startLocationTracking() {
+        if (!_uiState.value.isAuthenticated) return
         if (!locationManager.hasLocationPermission()) return
         if (gpsTrackingJob?.isActive == true) return
 
@@ -446,6 +610,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun observePairChannel(channelId: String) {
+        if (!_uiState.value.isAuthenticated) return
         partnerRealtimeJob?.cancel()
         partnerRealtimeJob = viewModelScope.launch {
             repository.observeCircleMembersRealtime(channelId).collect { remoteMembers ->
@@ -460,6 +625,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                 var updatedProfile = currentState.userProfile
                 var alertMsg: String? = null
                 var shouldStartLocalMonitor = false
+                var didConfirmConnection = false
 
                 if (!updatedProfile.isPaired) {
                     updatedProfile = updatedProfile.copy(
@@ -471,7 +637,10 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                     )
                     prefs.saveUserProfile(updatedProfile)
                     shouldStartLocalMonitor = !currentState.isMonitoringActive
-                    alertMsg = "🔗 Connected to ${remotePartner.name}. Live location sharing is on."
+                    pairingTimeoutJob?.cancel()
+                    pairingTimeoutJob = null
+                    didConfirmConnection = true
+                    alertMsg = "🔗 You are connected to ${remotePartner.name}. Live location sharing is on."
                 } else if (updatedProfile.partnerId != remotePartner.id ||
                     updatedProfile.partnerName != remotePartner.name
                 ) {
@@ -752,6 +921,8 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
                     partnerMovementTrail = partnerTrail,
                     partnerMovementLogs = partnerLogs.take(30),
                     partnerAlertMessage = alertMsg ?: _uiState.value.partnerAlertMessage,
+                    pairingErrorMessage = if (didConfirmConnection) null else _uiState.value.pairingErrorMessage,
+                    showPairingDialog = if (didConfirmConnection) false else _uiState.value.showPairingDialog,
                     selectedMember = if (_uiState.value.selectedMember?.id == enrichedPartner.id) enrichedPartner else _uiState.value.selectedMember
                 )
                 if (shouldStartLocalMonitor) {
@@ -849,7 +1020,12 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
         val currentTripIsActive = activeSelfTripId?.let { activeId ->
             state.tripHistory.any { it.id == activeId && it.status == "ACTIVE" }
         } == true
-        if (currentTripIsActive) return
+        if (currentTripIsActive) {
+            // A new pairing can change the shared channel while tracking is already active.
+            // Republish immediately so the partner does not have to wait for the next GPS heartbeat.
+            publishSelfToRemote(force = true)
+            return
+        }
 
         val startedAt = System.currentTimeMillis()
         val profile = state.userProfile.copy(isMonitoringActive = true)
@@ -938,36 +1114,96 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             _uiState.value = _uiState.value.copy(pairingErrorMessage = message)
             return
         }
+        if (!_uiState.value.isAuthenticated) {
+            _uiState.value = _uiState.value.copy(pairingErrorMessage = "Sign in before connecting to another user.")
+            return
+        }
 
         val sharedChannel = "pair_${parsed.pairingCode.uppercase()}"
-        val updatedProfile = currentProfile.copy(
-            isPaired = true,
-            partnerId = parsed.userId,
+        val targetPartnerId = parsed.userId.takeUnless { it.startsWith("partner_") }
+        val pendingProfile = currentProfile.copy(
+            isPaired = false,
+            partnerId = targetPartnerId,
             partnerName = parsed.name,
             pairChannelId = sharedChannel,
-            isMonitoringActive = true
+            isMonitoringActive = false
         )
-        prefs.saveUserProfile(updatedProfile)
-
+        prefs.saveUserProfile(pendingProfile)
         val selfMember = _uiState.value.members.firstOrNull { it.isSelf }
         _uiState.value = _uiState.value.copy(
-            userProfile = updatedProfile,
-            currentCircleName = "Connected: ${parsed.name}",
-            isMonitoringActive = true,
-            isSharingLocation = true,
+            userProfile = pendingProfile,
+            currentCircleName = "Connecting to ${parsed.name}",
+            isMonitoringActive = false,
+            isSharingLocation = false,
             members = listOfNotNull(selfMember),
-            showPairingDialog = false,
+            showPairingDialog = true,
             pairingErrorMessage = null,
-            partnerAlertMessage = "🔗 Connected with ${parsed.name}. Live location sharing is on."
+            partnerAlertMessage = null
         )
 
-        observePairChannel(sharedChannel)
-        beginLiveMovementSession()
+        pairingTimeoutJob?.cancel()
+        viewModelScope.launch {
+            try {
+                repository.joinPairingCode(
+                    parsed.pairingCode,
+                    pendingProfile.id,
+                    pendingProfile.name.ifBlank { "SafePath User" }
+                )
+                val activeProfile = _uiState.value.userProfile
+                if (activeProfile.pairChannelId != sharedChannel) return@launch
+                val sharingProfile = activeProfile.copy(isMonitoringActive = true)
+                prefs.saveUserProfile(sharingProfile)
+                _uiState.value = _uiState.value.copy(
+                    userProfile = sharingProfile,
+                    isMonitoringActive = true,
+                    isSharingLocation = true
+                )
+                observePairChannel(sharedChannel)
+                beginLiveMovementSession()
+
+                pairingTimeoutJob = viewModelScope.launch {
+                    delay(30_000L)
+                    val latestProfile = _uiState.value.userProfile
+                    if (!latestProfile.isPaired &&
+                        latestProfile.pairChannelId == sharedChannel &&
+                        latestProfile.partnerName == parsed.name
+                    ) {
+                        unpairPartner()
+                        _uiState.value = _uiState.value.copy(
+                            partnerAlertMessage = "Couldn't connect to ${parsed.name}. Keep both phones online and make sure the other person has opened the app."
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                val latest = _uiState.value.userProfile
+                if (latest.pairChannelId == sharedChannel && !latest.isPaired) {
+                    val restored = latest.copy(
+                        partnerId = null,
+                        partnerName = null,
+                        pairChannelId = "pair_${latest.pairingCode}",
+                        isMonitoringActive = false
+                    )
+                    prefs.saveUserProfile(restored)
+                    _uiState.value = _uiState.value.copy(
+                        userProfile = restored,
+                        currentCircleName = "My Live Map",
+                        isMonitoringActive = false,
+                        isSharingLocation = false,
+                        pairingErrorMessage = e.message?.take(200)
+                            ?: "Connection request failed. Check internet and the Supabase SQL setup."
+                    )
+                }
+            }
+        }
     }
 
     fun unpairPartner() {
+        pairingTimeoutJob?.cancel()
+        pairingTimeoutJob = null
         val currentProfile = _uiState.value.userProfile
+        val previousChannel = currentProfile.pairChannelId
         val ownChannel = "pair_${currentProfile.pairingCode}"
+        val hadConnection = currentProfile.isPaired || !currentProfile.partnerId.isNullOrBlank()
         activeSelfTripId?.let { id ->
             finalizeHistoryEntry(
                 tripId = id,
@@ -1006,10 +1242,29 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
             selectedMember = null,
             partnerMovementTrail = emptyList(),
             partnerMovementLogs = emptyList(),
-            showPairingDialog = false
+            showPairingDialog = false,
+            pairingErrorMessage = null
         )
-        observePairChannel(ownChannel)
-        publishSelfRawStatus("Solo Mode Active", force = true)
+
+        if (_uiState.value.isAuthenticated) {
+            viewModelScope.launch {
+                try {
+                    if (hadConnection) repository.leavePairing(previousChannel)
+                    repository.registerPairingCode(
+                        updatedProfile.pairingCode,
+                        updatedProfile.id,
+                        updatedProfile.name.ifBlank { "SafePath User" }
+                    )
+                    observePairChannel(ownChannel)
+                    publishSelfRawStatus("Solo Mode Active", force = true)
+                } catch (e: Exception) {
+                    _uiState.value = _uiState.value.copy(
+                        pairingErrorMessage = e.message?.take(200)
+                            ?: "Could not update the connection on the server."
+                    )
+                }
+            }
+        }
     }
 
     // --- Going Home & Going Out Movement Trackers ---
@@ -1342,7 +1597,12 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun showPairingDialog() {
-        _uiState.value = _uiState.value.copy(showPairingDialog = true, pairingErrorMessage = null)
+        val existingError = _uiState.value.pairingErrorMessage
+        _uiState.value = _uiState.value.copy(
+            showPairingDialog = true,
+            pairingErrorMessage = existingError ?: repository.syncIssue.value?.message
+        )
+        configureAuthenticatedProfile()
     }
 
     fun dismissPairingDialog() {
@@ -1536,6 +1796,7 @@ class TrackerViewModel(application: Application) : AndroidViewModel(application)
 
     private fun publishSelfRawStatus(rawStatus: String, force: Boolean) {
         val state = _uiState.value
+        if (!state.isAuthenticated) return
         val profile = state.userProfile
         val lat = state.currentLat ?: profile.homeLat ?: 14.5995
         val lon = state.currentLon ?: profile.homeLon ?: 120.9842

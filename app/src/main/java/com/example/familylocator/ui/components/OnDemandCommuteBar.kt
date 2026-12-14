@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.familylocator.model.Member
@@ -57,18 +58,19 @@ fun OnDemandCommuteBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .padding(horizontal = 12.dp, vertical = 4.dp)
     ) {
         // Main Movement Tracker Card
         Card(
-            shape = RoundedCornerShape(20.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+            shape = RoundedCornerShape(18.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
             colors = CardDefaults.cardColors(
-                containerColor = if (isMonitoringActive) Color(0xFFE8F5E9) else MaterialTheme.colorScheme.surface
+                containerColor = if (isMonitoringActive) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surface
             ),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -83,8 +85,7 @@ fun OnDemandCommuteBar(
                                 .size(36.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isMonitoringActive) Color(0xFF2E7D32)
-                                    else MaterialTheme.colorScheme.primary
+                                    MaterialTheme.colorScheme.primary
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -106,6 +107,7 @@ fun OnDemandCommuteBar(
                             )
                             Text(
                                 text = when {
+                                    !isPaired && userProfile.partnerName != null -> "Connecting to $partnerName · Waiting for confirmation"
                                     !isPaired -> "Pair from the QR button above"
                                     partnerTrackingType != null && partnerTrackingType != com.example.familylocator.model.TrackerType.LIVE_MOVEMENT ->
                                         "$partnerName · ${partnerTrackingType.label}"
@@ -115,7 +117,8 @@ fun OnDemandCommuteBar(
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.clickable(enabled = partnerMember != null) {
                                     partnerMember?.let(onViewPartnerOnMap)
                                 }
@@ -146,7 +149,7 @@ fun OnDemandCommuteBar(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(7.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // Two Tracker Buttons: Going Home & Going Out
                 Row(
@@ -157,7 +160,7 @@ fun OnDemandCommuteBar(
                         onClick = onStartGoingHome,
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp),
+                            .height(44.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
@@ -170,7 +173,7 @@ fun OnDemandCommuteBar(
                         Text(
                             text = "Home",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                            style = MaterialTheme.typography.labelLarge
                         )
                     }
 
@@ -178,9 +181,9 @@ fun OnDemandCommuteBar(
                         onClick = onStartGoingOut,
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp),
+                            .height(44.dp),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00796B))
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                     ) {
                         Icon(
                             imageVector = Icons.Default.DirectionsWalk,
@@ -191,7 +194,7 @@ fun OnDemandCommuteBar(
                         Text(
                             text = "Going Out",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                            style = MaterialTheme.typography.labelLarge
                         )
                     }
                 }

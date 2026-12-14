@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.familylocator.model.CommuteMode
 import com.example.familylocator.service.LocationForegroundService
+import com.example.familylocator.ui.components.AuthScreen
 import com.example.familylocator.ui.components.CommuteArrivedSheet
 import com.example.familylocator.ui.components.CommutePreviewSheet
 import com.example.familylocator.ui.components.FloatingMapControls
@@ -115,8 +116,10 @@ fun FamilyTrackerScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        locationPermissionLauncher.launch(permissionsToRequest)
+    LaunchedEffect(uiState.isAuthenticated, uiState.hasLocationPermission) {
+        if (uiState.isAuthenticated && !uiState.hasLocationPermission) {
+            locationPermissionLauncher.launch(permissionsToRequest)
+        }
     }
 
     // Show partner connection / tracker / mutual-stop alerts
@@ -133,19 +136,44 @@ fun FamilyTrackerScreen(
         uiState.isMonitoringActive,
         uiState.isSharingLocation,
         uiState.commuteMode,
-        uiState.hasLocationPermission
+        uiState.hasLocationPermission,
+        uiState.isAuthenticated
     ) {
         val shouldTrackInBackground = uiState.isMonitoringActive ||
             uiState.isSharingLocation ||
             uiState.commuteMode == CommuteMode.TRACKING
-        if (uiState.hasLocationPermission && shouldTrackInBackground) {
+        if (uiState.isAuthenticated && uiState.hasLocationPermission && shouldTrackInBackground) {
             LocationForegroundService.start(context)
         } else {
             LocationForegroundService.stop(context)
         }
     }
 
-    // First-install onboarding: prompt location + ask profile (Name, Email, Home, optional Work & School)
+    if (uiState.authChecking) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = androidx.compose.material3.MaterialTheme.colorScheme.background
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text("Checking your sign-in…")
+            }
+        }
+        return
+    }
+
+    if (!uiState.isAuthenticated) {
+        AuthScreen(
+            isSubmitting = uiState.authSubmitting,
+            errorMessage = uiState.authErrorMessage,
+            infoMessage = uiState.authInfoMessage,
+            onAuthenticate = { email, password, createAccount ->
+                viewModel.authenticate(email, password, createAccount)
+            }
+        )
+        return
+    }
+
+    // First-install onboarding: collect the profile after account authentication.
     if (!uiState.hasCompletedOnboarding) {
         OnboardingScreen(
             hasLocationPermission = uiState.hasLocationPermission,
