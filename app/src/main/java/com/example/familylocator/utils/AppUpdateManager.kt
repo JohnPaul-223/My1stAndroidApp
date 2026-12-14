@@ -11,12 +11,17 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 @Serializable
 data class ApkPackageMeta(
@@ -35,7 +40,7 @@ object AppUpdateManager {
     private const val KEY_DOWNLOAD_URL = "download_url"
     private const val KEY_STAGED_APK = "staged_apk_json"
     private const val KEY_ROLLBACK_LIST = "rollback_list_json"
-    private const val DEFAULT_UPDATE_URL = "https://github.com/releases/latest"
+    private const val DEFAULT_UPDATE_URL = "https://github.com/JohnPaul-223/My1stAndroidApp/releases/latest"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -71,40 +76,155 @@ object AppUpdateManager {
     }
 
     /**
-     * Downloads an APK directly via DownloadManager when URL ends in .apk,
-     * or opens the release download page in the browser.
+     * Downloads the latest APK asset from a GitHub release URL or a direct APK URL,
+     * validates its package and version, and stages it for installation.
      */
-    fun downloadLatestVersion(context: Context, url: String): Result<String> {
+    suspend fun downloadLatestReleaseApk(
+        context: Context,
+        url: String
+    ): Result<ApkPackageMeta> = withContext(Dispatchers.IO) {
         val cleanUrl = url.trim()
-        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-            return Result.failure(IllegalArgumentException("Enter a valid http/https download URL."))
+        if (!cleanUrl.startsWith("https://")) {
+            return@withContext Result.failure(IllegalArgumentException("Use an https GitHub release or APK URL."))
         }
-        saveDownloadUrl(context, cleanUrl)
 
-        return try {
-            if (cleanUrl.lowercase().substringBefore("?").endsWith(".apk")) {
-                val request = DownloadManager.Request(Uri.parse(cleanUrl)).apply {
-                    setTitle("SafePath Update")
-                    setDescription("Downloading latest APK version...")
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(
-                        Environment.DIRECTORY_DOWNLOADS,
-                        "SafePath-latest.apk"
-                    )
-                    setMimeType("application/vnd.android.package-archive")
-                }
-                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(request)
-                Result.success("Downloading APK to Downloads folder. Once complete, tap 'Upload APK File' below.")
+        var apiConnection: HttpURLConnection? = null
+        var downloadConnection: HttpURLConnection? = null
+        var partialFile: File? = null
+        try {
+            val directApk = cleanUrl.substringBefore("?").lowercase().endsWith(".apk")
+            val assetUrl: String
+            val assetName: String
+
+            if (directApk) {
+                assetUrl = cleanUrl
+                assetName = Uri.parse(cleanUrl).lastPathSegment ?: "SafePath-latest.apk"
+                saveDownloadUrl(context, cleanUrl)
             } else {
-                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val uri = Uri.parse(cleanUrl)
+                if (uri.host != "github.com" || uri.pathSegments.size < 2) {
+                    return@withContext Result.failure(
+                        IllegalArgumentException("Enter a GitHub repository releases URL or a direct APK URL.")
+                    )
                 }
-                context.startActivity(browserIntent)
-                Result.success("Opened download page. After downloading the .apk, tap 'Upload APK File' below.")
+                val owner = uri.pathSegments[0]
+                val repository = uri.pathSegments[1]
+                val releaseUrl = "https://api.github.com/repos/$owner/$repository/releases/latest"
+                apiConnection = (URL(releaseUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 20_000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "SafePath-Android")
+                }
+                if (apiConnection.responseCode != HttpURLConnection.HTTP_OK) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Could not find a published GitHub release for this repository.")
+                    )
+                }
+                val release = JSONObject(apiConnection.inputStream.bufferedReader().use { it.readText() })
+                val assets = release.optJSONArray("assets")
+                    ?: return@withContext Result.failure(IllegalStateException("The latest release has no APK asset."))
+                val apkAsset = (0 until assets.length())
+                    .map { assets.getJSONObject(it) }
+                    .firstOrNull {
+                        it.optString("name").endsWith(".apk", ignoreCase = true) &&
+                            it.optString("state") == "uploaded"
+                    }
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("The latest GitHub release does not contain an uploaded APK.")
+                    )
+                assetUrl = apkAsset.getString("browser_download_url")
+                assetName = apkAsset.getString("name")
+                saveDownloadUrl(context, "https://github.com/$owner/$repository/releases/latest")
             }
+
+            val safeAssetName = assetName.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val updatesDirectory = File(context.filesDir, "updates").apply { mkdirs() }
+            partialFile = File(updatesDirectory, "download_${System.currentTimeMillis()}.tmp")
+            downloadConnection = (URL(assetUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "SafePath-Android")
+                setRequestProperty("Accept", "application/octet-stream")
+            }
+            if (downloadConnection.responseCode != HttpURLConnection.HTTP_OK) {
+                return@withContext Result.failure(IllegalStateException("APK download failed (${downloadConnection.responseCode})."))
+            }
+
+            var totalBytes = 0L
+            downloadConnection.inputStream.use { input ->
+                FileOutputStream(partialFile).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        totalBytes += count
+                        if (totalBytes > 256L * 1024L * 1024L) {
+                            throw IllegalStateException("APK is larger than the 256 MB download limit.")
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+
+            val packageManager = context.packageManager
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageArchiveInfo(
+                    partialFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageArchiveInfo(partialFile.absolutePath, 0)
+            } ?: throw IllegalArgumentException("The downloaded file is not a valid Android APK.")
+
+            val packageName = archiveInfo.packageName ?: ""
+            if (packageName != context.packageName) {
+                throw IllegalArgumentException("The release APK is for $packageName, not ${context.packageName}.")
+            }
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                archiveInfo.versionCode.toLong()
+            }
+            val (installedVersionName, installedVersionCode) = getInstalledVersion(context)
+            if (versionCode <= installedVersionCode) {
+                throw IllegalStateException(
+                    "No newer version found. Installed v$installedVersionName (code $installedVersionCode)."
+                )
+            }
+
+            val stagedFile = File(updatesDirectory, "latest_${safeAssetName}")
+            if (stagedFile.exists()) stagedFile.delete()
+            if (!partialFile.renameTo(stagedFile)) {
+                partialFile.copyTo(stagedFile, overwrite = true)
+                partialFile.delete()
+            }
+            partialFile = null
+
+            val meta = ApkPackageMeta(
+                filePath = stagedFile.absolutePath,
+                fileName = safeAssetName,
+                packageName = packageName,
+                versionName = archiveInfo.versionName ?: "Unknown",
+                versionCode = versionCode,
+                sizeBytes = stagedFile.length(),
+                timestampMs = System.currentTimeMillis()
+            )
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_STAGED_APK, json.encodeToString(meta))
+                .apply()
+            Result.success(meta)
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            apiConnection?.disconnect()
+            downloadConnection?.disconnect()
+            partialFile?.delete()
         }
     }
 

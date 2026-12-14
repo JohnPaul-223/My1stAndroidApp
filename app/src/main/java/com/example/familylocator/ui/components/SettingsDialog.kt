@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +69,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.familylocator.model.DestinationTemplate
 import com.example.familylocator.model.Member
 import com.example.familylocator.utils.AppUpdateManager
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,6 +87,7 @@ fun SettingsDialog(
     onDeleteTemplate: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val (installedVersionName, installedVersionCode) = remember {
         AppUpdateManager.getInstalledVersion(context)
     }
@@ -93,6 +96,7 @@ fun SettingsDialog(
     var rollbackBackups by remember { mutableStateOf(AppUpdateManager.getRollbackBackups(context)) }
     var updateMessage by remember { mutableStateOf<String?>(null) }
     var isErrorMsg by remember { mutableStateOf(false) }
+    var isDownloadingLatest by remember { mutableStateOf(false) }
 
     val apkPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -489,16 +493,38 @@ fun SettingsDialog(
                                 ) {
                                     OutlinedButton(
                                         onClick = {
-                                            AppUpdateManager.downloadLatestVersion(context, downloadUrl)
-                                                .onSuccess { msg ->
-                                                    isErrorMsg = false
-                                                    updateMessage = msg
+                                            coroutineScope.launch {
+                                                isDownloadingLatest = true
+                                                isErrorMsg = false
+                                                updateMessage = "Checking GitHub for the latest APK..."
+                                                try {
+                                                    AppUpdateManager.downloadLatestReleaseApk(context, downloadUrl)
+                                                        .onSuccess { meta ->
+                                                            stagedApk = meta
+                                                            AppUpdateManager.backupCurrentApkForRollback(context)
+                                                                .onSuccess {
+                                                                    rollbackBackups = AppUpdateManager.getRollbackBackups(context)
+                                                                }
+                                                            AppUpdateManager.launchApkInstaller(context, meta.filePath)
+                                                                .onSuccess {
+                                                                    isErrorMsg = false
+                                                                    updateMessage = "Downloaded v${meta.versionName}. Confirm the update in Android's installer."
+                                                                }
+                                                                .onFailure { err ->
+                                                                    isErrorMsg = true
+                                                                    updateMessage = err.message ?: "Could not open the installer."
+                                                                }
+                                                        }
+                                                        .onFailure { err ->
+                                                            isErrorMsg = true
+                                                            updateMessage = err.message ?: "Download failed."
+                                                        }
+                                                } finally {
+                                                    isDownloadingLatest = false
                                                 }
-                                                .onFailure { err ->
-                                                    isErrorMsg = true
-                                                    updateMessage = err.message ?: "Download failed."
-                                                }
+                                            }
                                         },
+                                        enabled = !isDownloadingLatest,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -508,7 +534,7 @@ fun SettingsDialog(
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Download Latest", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(if (isDownloadingLatest) "Downloading…" else "Download Latest", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
 
                                     Button(
